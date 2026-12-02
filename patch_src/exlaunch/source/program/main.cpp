@@ -999,10 +999,15 @@ namespace players {
 using namespace ocoop::ownership;
 static QueryFrame sQuery;
 static EventFrame sEvent;
+// Diagnostic correlation only: an accepted Moon may precede a delayed demo.
+// Never use this record to redirect native lookups or assign a boss owner.
+static EventFrame sLastAcceptedMoon;
 static void SceneBoundary() {
     Invalidate(sQuery);
     sEvent = {};
     sEvent.generation = sQuery.generation;
+    sLastAcceptedMoon = {};
+    sLastAcceptedMoon.generation = sQuery.generation;
 }
 static void TraceEvent(const EventFrame& event, bool accepted) {
     if (!ocoop::config::Get().debugMenuEnabled && !ocoop::config::Get().storyOwnershipTrace) return;
@@ -1021,9 +1026,11 @@ static void TraceDemo(int participant, const char* phase, uintptr_t caller) {
     if (count++ >= 96) return;
     const uintptr_t base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
     const uintptr_t offset = exl::util::GetMainModuleInfo().m_Text.InRange(caller) ? caller - base : 0;
-    Logging.Log("[OCoop] STORY cinematic phase=%s participant=%d event=%u initiator=%d generation=%u caller=0x%lx",
+    const int recentMoon = sLastAcceptedMoon.kind == EventKind::Moon
+        ? AcceptedSlot(sLastAcceptedMoon, sQuery.generation, true) : kUnknown;
+    Logging.Log("[OCoop] STORY cinematic phase=%s participant=%d event=%u initiator=%d lastMoon=%d generation=%u caller=0x%lx",
                 phase, participant, static_cast<unsigned>(sEvent.kind), sEvent.owner.slot,
-                sQuery.generation, (unsigned long)offset);
+                recentMoon, sQuery.generation, (unsigned long)offset);
 }
 static void* ActorAt(const void* anchor, int slot, const void** holder = nullptr) {
     if (holder) *holder = nullptr;
@@ -2858,6 +2865,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
         if (!accepted || snapshot.generation != players::sQuery.generation)
             return accepted;
         const int idx = players::AcceptedSlot(snapshot, players::sQuery.generation, accepted);
+        players::sLastAcceptedMoon = snapshot;
         if (idx >= 0) {
 #if PATCH_0022_ENABLED
             if (wasAlreadyGot) {
@@ -6036,6 +6044,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
                 ++sNativeChangesLogged;
                 Logging.Log("[OCoop] PATCH-0011 P0-STORY native stage-change requested ret=%lu scene=%p count=%u",
                             ret, scene, sNativeChangesLogged);
+                players::TraceDemo(-1, "stage-request", (uintptr_t)__builtin_return_address(0));
             }
             return ret;
         }

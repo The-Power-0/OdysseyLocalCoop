@@ -1151,8 +1151,29 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
 // atomically at the stage boundary and bound log volume across the session.
 namespace wardrobe_trace {
 static std::atomic<bool> sEnabled{false};
-static std::atomic<unsigned> sLayouts{0};
-static std::atomic<unsigned> sInputs{0};
+static std::atomic<unsigned> sGeneration{0};
+static std::atomic_flag sTraceLock = ATOMIC_FLAG_INIT;
+static ocoop::wardrobe::TraceBudget<256, 1> sLayouts;
+static ocoop::wardrobe::TraceBudget<128, 3> sDecides;
+static ocoop::wardrobe::TraceBudget<128, 2> sSticks;
+static std::uint64_t Key(const char* label, uintptr_t offset) {
+    std::uint64_t key = 14695981039346656037ULL;
+    for (; *label; ++label) {
+        key ^= static_cast<unsigned char>(*label);
+        key *= 1099511628211ULL;
+    }
+    return key ^ (static_cast<std::uint64_t>(offset) * 1099511628211ULL);
+}
+template<unsigned Capacity, unsigned Samples>
+static bool Allow(ocoop::wardrobe::TraceBudget<Capacity, Samples>& budget,
+                  std::uint64_t key) {
+    // Loader and main thread can call different probes concurrently. Drop a
+    // contended diagnostic event rather than block game execution.
+    if (sTraceLock.test_and_set(std::memory_order_acquire)) return false;
+    const bool allowed = budget.Allow(key);
+    sTraceLock.clear(std::memory_order_release);
+    return allowed;
+}
 static uintptr_t Caller(uintptr_t lr) {
     if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr)) return 0;
     return lr - (uintptr_t)exl::util::modules::GetTargetOffset(0);
@@ -1161,13 +1182,43 @@ static uintptr_t Caller(uintptr_t lr) {
     if (!sEnabled.load(std::memory_order_relaxed) || !archive) return;
     ocoop::wardrobe::Name name;
     if (!name.Assign(archive)) return;
-    if (sLayouts.fetch_add(1, std::memory_order_relaxed) >= 256) return;
-    Logging.Log("[OCoop] WARDROBE layout=%s caller=0x%lx", name.text, (unsigned long)Caller(lr));
+    const auto caller = Caller(lr);
+    if (!Allow(sLayouts, Key(name.text, caller))) return;
+    Logging.Log("[OCoop] WARDROBE layout=%s caller=0x%lx generation=%u",
+                name.text, (unsigned long)caller, sGeneration.load(std::memory_order_relaxed));
 }
 static void Input(const char* type, uintptr_t lr) {
     if (!sEnabled.load(std::memory_order_relaxed)) return;
-    if (sInputs.fetch_add(1, std::memory_order_relaxed) >= 128) return;
-    Logging.Log("[OCoop] WARDROBE input=%s caller=0x%lx", type, (unsigned long)Caller(lr));
+    const auto caller = Caller(lr);
+    const auto key = Key(type, caller);
+    const bool decide = std::strcmp(type, "decide") == 0;
+    if (!(decide ? Allow(sDecides, key) : Allow(sSticks, key))) return;
+    Logging.Log("[OCoop] WARDROBE input=%s caller=0x%lx generation=%u",
+                type, (unsigned long)caller, sGeneration.load(std::memory_order_relaxed));
+}
+static void Control(void* self, int slot, void* partner, int partnerSlot) {
+    if (!sEnabled.load(std::memory_order_relaxed) || slot < 0 || slot > 1 ||
+        partnerSlot != 1 - slot) return;
+    static unsigned generation = 0, counts[2]{}, samples = 0;
+    static unsigned lastDemo = 4;
+    if (generation != players::sQuery.generation) {
+        generation = players::sQuery.generation;
+        counts[0] = counts[1] = samples = 0;
+        lastDemo = 4;
+    }
+    ++counts[slot];
+    auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+    const unsigned bits = (demo(slot == 0 ? self : partner) ? 1u : 0u) |
+                          (demo(slot == 1 ? self : partner) ? 2u : 0u);
+    // P2 can provide the heartbeat even if the P1 control path is absent.
+    // Log transitions and the first 12 seconds of each stage's control ticks.
+    if (bits != lastDemo || (slot == 1 && counts[1] % 60 == 0 && samples < 12)) {
+        if (bits == lastDemo) ++samples;
+        lastDemo = bits;
+        Logging.Log("[OCoop] WARDROBE control generation=%u p1ticks=%u p2ticks=%u demo1=%u demo2=%u port1=%d port2=%d",
+                    generation, counts[0], counts[1], bits & 1u, (bits >> 1) & 1u,
+                    players::ControllerPort(0), players::ControllerPort(1));
+    }
 }
 } // namespace wardrobe_trace
 
@@ -4037,6 +4088,7 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
          * placement consume the same file for the new scene. */
         players::SceneBoundary();
         ocoop::config::Reload();
+        wardrobe_trace::sGeneration.store(players::sQuery.generation, std::memory_order_relaxed);
         wardrobe_trace::sEnabled.store(ocoop::config::Get().wardrobeTrace, std::memory_order_relaxed);
 #if OCOOP_GAME == 130
         pylon::Reset();
@@ -4063,6 +4115,16 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
             patch0001::sPiiCopy[i] = ((unsigned char*)pii)[i];
         patch0001::sActorInitInfo = aii;
         patch0001::sCaptureValid = true;
+        if (ocoop::config::Get().wardrobeTrace) {
+            const char* body = *(const char**)(pii + 0x18);
+            const char* cap = *(const char**)(pii + 0x20);
+            ocoop::wardrobe::Name b, h;
+            const bool validBody = IsStrPtr((uintptr_t)body) && b.Assign(body);
+            const bool validHat = IsStrPtr((uintptr_t)cap) && h.Assign(cap);
+            Logging.Log("[OCoop] WARDROBE spawn generation=%u p1body=%s p1hat=%s",
+                        players::sQuery.generation, validBody ? b.text : "UNKNOWN",
+                        validHat ? h.text : "UNKNOWN");
+        }
         Logging.Log("[OCoop] PATCH-0001 A: captured aii=%p p1port=%d",
                     (void*)aii, *(int*)(pii + 0x10));
     }
@@ -5381,6 +5443,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             !IsPtr8((uintptr_t)partner))
             return;
 
+        wardrobe_trace::Control(self, selfIdx, partner, partnerIdx);
         auto& state = separationbubble::sPlayers[selfIdx];
         auto& partnerState = separationbubble::sPlayers[partnerIdx];
 #if PATCH_0008_ENABLED

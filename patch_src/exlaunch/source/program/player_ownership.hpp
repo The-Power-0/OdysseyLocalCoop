@@ -55,6 +55,41 @@ Owner ResolveRelated(const void* sender, int count, Lookup lookup) {
     return ambiguousRelated ? Owner{} : related;
 }
 
+// Semantic event ownership is independent of the native query redirect.
+// A Moon or capture can have a known initiator without redirecting any native
+// P1 queries. Only an explicitly reviewed hook may install a QueryScope.
+enum class EventKind { None, Pipe, Painting, Moon, Capture, CaptureEnd, Door, Boss, Cinematic };
+struct EventFrame {
+    EventKind kind = EventKind::None;
+    Owner owner{};
+    unsigned generation = 0;
+};
+constexpr Owner DirectOwner(int slot) {
+    return ValidSlot(slot) ? Owner{slot, Source::Actor} : Owner{};
+}
+constexpr int AcceptedSlot(const EventFrame& event, unsigned generation, bool accepted) {
+    return accepted && event.generation == generation && ValidSlot(event.owner.slot)
+        ? event.owner.slot : kUnknown;
+}
+class EventScope {
+public:
+    EventScope(EventFrame& current, const unsigned& generation, EventKind kind, Owner owner)
+        : current_(current), generation_(generation), previous_(current),
+          entered_(generation) {
+        current_ = {kind, owner, generation};
+    }
+    ~EventScope() {
+        if (generation_ == entered_) current_ = previous_;
+    }
+    EventScope(const EventScope&) = delete;
+    EventScope& operator=(const EventScope&) = delete;
+private:
+    EventFrame& current_;
+    const unsigned& generation_;
+    EventFrame previous_;
+    unsigned entered_;
+};
+
 struct QueryFrame {
     const void* holder = nullptr;
     int slot = kUnknown;

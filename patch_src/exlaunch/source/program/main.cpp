@@ -998,12 +998,25 @@ static T OcoopFn(ptrdiff_t nso) {
 namespace players {
 using namespace ocoop::ownership;
 static QueryFrame sQuery;
+static void SceneBoundary() {
+    Invalidate(sQuery);
+}
 static void* ActorAt(const void* anchor, int slot, const void** holder = nullptr) {
     if (holder) *holder = nullptr;
     if (!IsPtr8((uintptr_t)anchor) || !ValidSlot(slot)) return nullptr;
     const QueryScope raw(sQuery, {nullptr, kUnknown, true, holder});
     auto lookup = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
     void* actor = lookup(anchor, slot);
+    return IsPtr8((uintptr_t)actor) ? actor : nullptr;
+}
+static void* ActorFromHolder(const void* holder, int slot) {
+    if (!IsPtr8((uintptr_t)holder) || !ValidSlot(slot)) return nullptr;
+    // PATCH-0015 established the registered count at PlayerHolder+0x0c.
+    const int count = *(const int*)((uintptr_t)holder + 0x0c);
+    if (count < 0 || count > kSlotCount || slot >= count) return nullptr;
+    const QueryScope raw(sQuery, {nullptr, kUnknown, true, nullptr});
+    auto lookup = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActorFromHolder);
+    void* actor = lookup(holder, slot);
     return IsPtr8((uintptr_t)actor) ? actor : nullptr;
 }
 static int SlotOf(const void* anchor, const void* actor, int count = 2) {
@@ -1029,6 +1042,12 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
         // Observe the native holder through the existing lookup trampoline.
         if (ActorAt(anchor, 0, &holder) && IsPtr8((uintptr_t)holder))
             return {holder, slot, false, nullptr};
+        static unsigned missed = 0;
+        if (missed < 12) {
+            ++missed;
+            Logging.Log("[OCoop] OWNER no native holder observed slot=%d generation=%u",
+                        slot, sQuery.generation);
+        }
     }
     return {};
 }
@@ -2849,6 +2868,7 @@ HOOK_DEFINE_INLINE(Patch0024ChangeWorldDetach) {
 #endif
         if (!hadP2Hud && !hadCompetitionHud)
             return;
+        players::SceneBoundary();
 #if PATCH_0014_ENABLED
         p2hud::DetachForSceneReset();
 #endif
@@ -3520,6 +3540,33 @@ static bool IsEligibleAnchor(const void* partner) {
 }  // namespace bubblesafety
 #endif
 
+namespace players {
+static Availability Status(const void* anchor, int slot) {
+    void* actor = ActorAt(anchor, slot);
+    if (!actor) return Availability::Missing;
+    bool initialized = true;
+    bool down = OcoopFn<bool (*)(const void*)>(PatchOffsets::ActorIsDead)(actor);
+#if PATCH_0009_ENABLED
+    if (slot == 0) down = down || patch0009::sP1Terminal;
+    if (slot == 1) {
+        initialized = patch0009::sP2HealthValid;
+        down = down || (initialized &&
+            (patch0009::sP2Terminal || patch0009::sP2Health <= 0));
+    }
+#endif
+    return Classify(true, initialized, down);
+}
+static const char* StatusName(Availability state) {
+    switch (state) {
+        case Availability::Missing: return "MISSING";
+        case Availability::Uninitialized: return "UNINITIALIZED";
+        case Availability::Down: return "DOWN";
+        case Availability::Active: return "ACTIVE";
+    }
+    return "UNKNOWN";
+}
+} // namespace players
+
 /* Developer P0 Test Lab. Separate scene-owned layout using the existing
  * custom scoreboard asset to avoid bundling proprietary game UI. All actions
  * are gated behind debug.menu.enabled=1 and only run from P1 control(). */
@@ -3699,8 +3746,7 @@ static void Tick(void* actor) {
     void* p1 = nullptr;
     void* p2 = nullptr;
     if (!ResolvePlayers(actor, &p1, &p2)) return;
-    auto getPort = OcoopFn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort);
-    const int port = getPort(0);
+    const int port = players::ControllerPort(0);
     if (port < 0) return;
     auto minus = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadTriggerMinus);
     auto up = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadTriggerUp);
@@ -3709,6 +3755,10 @@ static void Tick(void* actor) {
     if (toggle) {
         ocoop::p0lab::Apply(sMenu, Command::Toggle);
         if (sMenu.visible) {
+            Logging.Log("[OCoop] OWNER generation=%u P1=%s port=%d P2=%s port=%d",
+                        players::sQuery.generation, players::StatusName(players::Status(p1, 0)),
+                        port, players::StatusName(players::Status(p1, 1)),
+                        players::ControllerPort(1));
             auto appear = OcoopFn<void (*)(void*)>(PatchOffsets::LayoutActorAppear);
             appear(sHud);
             sMessage = "UP NEXT, A ARM";
@@ -3742,7 +3792,6 @@ static bool IsStrPtr(uintptr_t p) {
 namespace pylon {
 // The wire owns its native stage request. The area filter, and later the
 // stage poll that saves the traveling capture, both query holder index zero.
-static const void* sRiderLookupHolder = nullptr;
 static bool sLoggedDeathAreaProtection = false;
 static bool sLoggedPreMovementProtection = false;
 static unsigned sAbyssTraceCount = 0;
@@ -3750,6 +3799,7 @@ static struct {
     const void* gameData;
     const void* playerHolder;
     const void* rider;
+    unsigned generation;
 } sPendingExit{};
 
 static void Reset() {
@@ -3761,13 +3811,11 @@ static void Reset() {
 
 class ScopedRiderLookup {
 public:
-    explicit ScopedRiderLookup(const void* holder) : mPrevious(sRiderLookupHolder) {
-        sRiderLookupHolder = holder;
-    }
-    ~ScopedRiderLookup() { sRiderLookupHolder = mPrevious; }
+    explicit ScopedRiderLookup(const void* holder)
+        : mScope(players::sQuery, {holder, 1, false, nullptr}) {}
 
 private:
-    const void* mPrevious;
+    players::QueryScope mScope;
 };
 
 static const void* CapturedWireFromKeeper(uintptr_t keeper) {
@@ -3844,6 +3892,7 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
          * constructed until BL 0x4ca55c, after P2 spawn at 0x4c9fd8. Costume
          * settings must therefore load here; the later layout reload makes HUD
          * placement consume the same file for the new scene. */
+        players::SceneBoundary();
         ocoop::config::Reload();
 #if OCOOP_GAME == 130
         pylon::Reset();
@@ -4363,13 +4412,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0016ForceLandIn2D) {
  * made no-ops (see PatchOffsets comment). */
 HOOK_DEFINE_TRAMPOLINE(Patch0017TryGetPlayerRedirect) {
     static void* Callback(const void* holder, int idx) {
-        const int selected = players::Select(players::sQuery, holder, idx);
-        if (players::sQuery.bypass) return Orig(holder, idx);
-#if OCOOP_GAME == 130
-        if (idx == 0 && holder && holder == pylon::sRiderLookupHolder)
-            return Orig(holder, 1);
-#endif
-        return Orig(holder, selected);
+        return Orig(holder, players::Select(players::sQuery, holder, idx));
     }
 };
 
@@ -4477,10 +4520,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonExit) {
         }
         // al::getPlayerActor(LiveActor*, index) loads this same holder.
         const void* holder = *reinterpret_cast<const void* const*>(sceneInfo + 0x58);
-        auto getPlayer = OcoopFn<const void* (*)(const void*, int)>(
-            PatchOffsets::AlGetPlayerActorFromHolder);
-        const void* p2 = IsPtr8(reinterpret_cast<uintptr_t>(holder))
-            ? getPlayer(holder, 1) : nullptr;
+        const void* p2 = players::ActorFromHolder(holder, 1);
         if (pylon::CapturedWire(p2) != wire) {
             Orig(wire);
             return;
@@ -4499,7 +4539,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonExit) {
         const pylon::ScopedRiderLookup useP2(holder);
         Orig(wire);
         if (!alreadyRequested && pylon::StageChangeRequested(gameData)) {
-            pylon::sPendingExit = {gameData, holder, p2};
+            pylon::sPendingExit = {gameData, holder, p2, players::sQuery.generation};
             Logging.Log("[OCoop] Spark Pylon requested native stage change rider=P2");
         }
     }
@@ -5052,7 +5092,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         coinrace::TickDemoRestore(self);
 #endif
 
-        auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
+        auto getPlayerActor = [](const void* anchor, int slot) {
+            return players::ActorAt(anchor, slot);
+        };
         auto getTrans = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans);
         auto isDeadStatus = OcoopFn<bool (*)(const void*)>(PatchOffsets::PlayerFunctionIsPlayerDeadStatus);
         auto isNerve = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::AlIsNerve);
@@ -5794,12 +5836,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
             pylon::sPendingExit = {};
             auto getScenePlayerHolder = OcoopFn<const void* (*)(const void*)>(
                 PatchOffsets::AlGetScenePlayerHolder);
-            auto getPlayer = OcoopFn<const void* (*)(const void*, int)>(
-                PatchOffsets::AlGetPlayerActorFromHolder);
-            if (patch0052::IsTwoPlayer() && IsPtr8(reinterpret_cast<uintptr_t>(scene)) &&
+            if (pending.generation == players::sQuery.generation &&
+                patch0052::IsTwoPlayer() && IsPtr8(reinterpret_cast<uintptr_t>(scene)) &&
                 pylon::StageChangeRequested(holder) &&
                 getScenePlayerHolder(scene) == pending.playerHolder &&
-                getPlayer(pending.playerHolder, 1) == pending.rider) {
+                players::ActorFromHolder(pending.playerHolder, 1) == pending.rider) {
                 const pylon::ScopedRiderLookup useP2(pending.playerHolder);
                 const auto ret = Orig(holder, scene);
                 Logging.Log("[OCoop] Spark Pylon native stage handoff rider=P2 result=%lu", ret);
@@ -5824,7 +5865,6 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
             return ret;
         }
         auto getScenePlayerHolder = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetScenePlayerHolder);
-        auto getPlayerActorAt = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActorFromHolder);
         auto isInChangeStageArea = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::RsIsInChangeStageArea);
         auto isDeadStatus = OcoopFn<bool (*)(const void*)>(PatchOffsets::PlayerFunctionIsPlayerDeadStatus);
         auto accessorCtor = OcoopFn<void (*)(void*, const void*)>(PatchOffsets::GameDataHolderAccessorCtor);
@@ -5834,7 +5874,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
         void* playerHolder = getScenePlayerHolder(scene);
         if (!IsPtr8((uintptr_t)playerHolder))
             return ret;
-        void* p2 = getPlayerActorAt(playerHolder, 1);
+        void* p2 = players::ActorFromHolder(playerHolder, 1);
         if (!IsPtr8((uintptr_t)p2) || isDeadStatus(p2))
             return ret;
         if (!isInChangeStageArea(p2, nullptr))
@@ -5907,10 +5947,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
                     *(unsigned char*)(keeper + 0x5a) == 0) {
                     /* Mid-hack bystander candidate: shield only if some OTHER
                      * player's keeper is in its hack-start demo right now. */
-                    auto getPlayerActor =
-                        OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
                     for (int i = 0; i < 4 && !shield; i++) {
-                        uintptr_t other = (uintptr_t)getPlayerActor((const void*)player, i);
+                        uintptr_t other = (uintptr_t)players::ActorAt((const void*)player, i);
                         if (!IsPtr8(other) || other == player)
                             continue;
                         uintptr_t otherKeeper = *(uintptr_t*)(other + 0x208);
@@ -5974,10 +6012,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0013CapReturnOwner) {
     static const float* Callback(const void* actor) {
         uintptr_t cap = (uintptr_t)actor;
         if (IsPtr8(cap)) {
-            auto getPlayerActor =
-                OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
             for (int i = 1; i < 4; i++) {  /* owner 0 == native behavior already */
-                uintptr_t player = (uintptr_t)getPlayerActor(actor, i);
+                uintptr_t player = (uintptr_t)players::ActorAt(actor, i);
                 if (!IsPtr8(player))
                     continue;
                 uintptr_t keeper = *(uintptr_t*)(player + 0x208);
@@ -6482,6 +6518,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0052SequenceKillSceneForRestart) {
         }
 
         const unsigned aliveBefore = *((unsigned char*)scene + 0x28);
+        players::SceneBoundary();
         p0debug::DetachForSceneReset();
         auto killStageScene =
             OcoopFn<void (*)(void*)>(PatchOffsets::StageSceneKill);

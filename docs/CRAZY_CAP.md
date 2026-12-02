@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The first increment adds a host-tested wardrobe transaction policy. It is not yet wired to native menus. No new native hooks, save writes, purchases, asset loading or runtime outfit changes are enabled.
+The first increment adds a host-tested wardrobe transaction policy. It is not yet wired to native menus. A diagnostic-only native UI confirm hook and existing layout/input hooks now support optional tracing. No native shop ownership routing, save writes, purchases, asset loading or runtime outfit changes are enabled.
 
 ## Native research
 
@@ -30,3 +30,16 @@ Host policy tests cover exclusive menu ownership, independent body/hat selection
 Runtime acceptance: use a disposable save on 1.4.1. P1 and P2 each open shop and wardrobe, browse, cancel, purchase with both coin types, equip now/later, mix hats and bodies, return to gameplay, travel, die and reload. Compare both models and save inventory/coins after every action. Test same item equipped on both players and switch save files. Confirm single-player and inherited 1.0.0 build are unchanged.
 
 Do not upload proprietary binaries, game assets, keys or save data. Store only reviewed offsets, original integration code and sanitized traces.
+
+## Phase 2: collect actual native menu callsites
+
+The existing competition sidecar uses GameDataFunction::getSaveDataIdForPrepo, returning a signed 64-bit identity (not the visible save-slot index). The upstream decompilation corroborates this return type. The wardrobe policy accepts the full 64-bit nonzero key and stores separate in-memory records without eviction or disk writes. Before persistence, verify the identity's stability on reload and separation on new/copy/delete save operations; it must not be treated as a guaranteed unique slot identifier yet.
+
+On the 1.4.1 test build, set `debug.wardrobe=1` in the installed `romfs/OCoop/settings.ini` while Ryujinx is closed. Boot a disposable save near Crazy Cap and avoid unrelated menus. This enables bounded layout archive/caller and accepted UI decide/left-stick caller traces. Existing controller routing is unchanged. The decide probe uses the existing 1.4.1 mapped native predicate, called exactly once, and is installed only on that executable target; no new native hook addresses were guessed. A caller offset is a return address, not automatically a hookable function entry. A missing trace does not prove the absence of a menu or input path.
+
+1. Start near a wardrobe; open it with P1, move once, select a previously owned item, cancel. Try P2 alone next. Note which controller responds and whether the wardrobe opens.
+2. Enter a gold-coin Crazy Cap shop, browse hats/body, cancel without purchasing; repeat the attempt with P2. Optionally repeat at purple-coin shop.
+3. Repeat P1 equip with a different already-owned item on a backed-up save and note whether the stage changes or the actor refreshes in place.
+4. Share the filtered `[OCoop] WARDROBE` lines from the portable Ryujinx log and the action/outcome sequence. No binary or asset upload is needed. Separate launches for closet and shop will reset bounded trace budgets (256 layouts, 128 input events).
+
+This discovery step does not make P2 shopping functional. Native prompt/open, menu close and the equip/refresh routines still require verified callsites and runtime testing.

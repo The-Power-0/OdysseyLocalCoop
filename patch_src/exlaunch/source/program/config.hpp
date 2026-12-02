@@ -22,6 +22,7 @@ struct Settings {
     bool debugMenuEnabled;
     bool experimentalDoorOwnership;
     bool storyOwnershipTrace;
+    bool wardrobeTrace;
 
     bool coinRaceEnabled;
     int coinRaceTarget;

@@ -5,6 +5,7 @@
 #include "program/camera_visibility.hpp"
 #include "program/coop_guide.hpp"
 #include "program/p0_test_lab.hpp"
+#include "program/player_health.hpp"
 #include "program/recovery_policy.hpp"
 #include "program/diagnostics.hpp"
 #include "program/diagnostics_profile.hpp"
@@ -210,6 +211,10 @@ namespace PatchOffsets {
     constexpr ptrdiff_t AlGetTrans = 0x8ee66c;                        // al::getTrans(const al::LiveActor*) -> const sead::Vector3f& (returns &vec3 in x0)
     constexpr ptrdiff_t AlGetGravity = 0x8ee64c;                      // al::getGravity(const al::LiveActor*) -> const sead::Vector3f&
     constexpr ptrdiff_t AlGetVelocity = 0x8e2a34;                     // al::getVelocity(const al::LiveActor*) -> const sead::Vector3f&; file_list.yml Matching
+    constexpr ptrdiff_t PlayerJudgeDead = 0x458e14;
+    constexpr ptrdiff_t PlayerJudgeDrawForward = 0x459418;
+    constexpr ptrdiff_t ActorIsDead = 0x8d9980;
+    constexpr ptrdiff_t DeathTypeDrawForward = 0x458ee8;
     constexpr ptrdiff_t PlayerFunctionIsPlayerHitPointOne = 0x447bdc; // PlayerFunction::isPlayerHitPointOne(const al::LiveActor*) - file_list.yml + Ghidra caller analysis 20260719
     constexpr ptrdiff_t CameraPoserFollowLimitCalcDistanceRaw = 0x0c8b9c; // CameraPoserFollowLimit::calcDistanceRaw() const; Ghidra 20260709-215339, direct distance producer
     constexpr ptrdiff_t CameraPoserFollowLimitCalcCameraPose = 0x0caa60; // CameraPoserFollowLimit::calcCameraPose(sead::LookAtCamera*) const; Ghidra 20260709-224232, final LookAtCamera output consumer
@@ -246,6 +251,7 @@ namespace PatchOffsets {
     constexpr ptrdiff_t GameDataRestartStage = 0x527db4;            // GameDataFunction::restartStage(GameDataHolderWriter) — file_list.yml + Ghidra 20260727-000915
     constexpr ptrdiff_t GameDataHolderGetNextStageName = 0x52f814;  // GameDataHolder::getNextStageName() const — file_list.yml Matching; Ghidra exePlayStage 20260727-000950
     constexpr ptrdiff_t StageSceneKill = 0x4cc73c;                  // StageScene::kill() — file_list.yml + Ghidra 20260728-115712; calls al::Scene::kill then native exit cleanup
+    constexpr ptrdiff_t GameDataNormalMax = 0x5286a8;
     constexpr ptrdiff_t GameDataGetPlayerHitPoint = 0x528678;        // GameDataFunction::getPlayerHitPoint(GameDataHolderAccessor)
     constexpr ptrdiff_t GameDataGetPlayerHitPointMaxCurrent = 0x528690; // GameDataFunction::getPlayerHitPointMaxCurrent(GameDataHolderAccessor)
     constexpr ptrdiff_t GameDataRecoveryPlayerMax = 0x528780;        
@@ -1169,6 +1175,7 @@ struct Vec2 { float x, y; };
 static void* sCounter = nullptr;
 static void* sOwner = nullptr;
 static int sPendingHealth = PATCH_0009_P2_HEALTH_MAX;
+static int sPendingNormalMax = PATCH_0009_P2_HEALTH_MAX;
 static int sPendingMaxHealth = PATCH_0009_P2_HEALTH_MAX;
 static float sGaugeMax = 0.0f;
 
@@ -1182,7 +1189,6 @@ static float sGaugeMax = 0.0f;
  * the blue overlay — the stock CounterLifeCtrl behaviour. (Ghidra + decomp
  * OdysseyDecomp\src\Layout\CounterLifeCtrl.cpp: setCount / calcLifeUpCount /
  * isActiveCounterLifeUp; CounterLife.cpp: the "CounterLifeUp" resName branch.) */
-constexpr int kP2NormalMax = PATCH_0009_P2_HEALTH_MAX;  // 3 — first-tier heart count
 static void* sCounterUp = nullptr;
 static float sGaugeMaxUp = 0.0f;
 static bool sUpVisible = false;
@@ -1217,7 +1223,10 @@ static const char16_t* HealthText(int hp) {
     case 3: return k3;
     case 4: return k4;
     case 5: return k5;
-    default: return k6;
+    case 6: return k6;
+    case 7: return u"7";
+    case 8: return u"8";
+    default: return u"9";
     }
 }
 
@@ -1236,8 +1245,8 @@ static void ApplyBonus(int hp) {
     auto setCount = OcoopFn<void (*)(void*, float)>(PatchOffsets::CounterLifeSetCount);
     auto setPaneString = OcoopFn<void (*)(void*, const char*, const char16_t*)>(
         PatchOffsets::LayoutSetPaneString);
-    if (hp > kP2NormalMax) {
-        int bonus = hp - kP2NormalMax;
+    if (hp > sPendingNormalMax) {
+        int bonus = hp - sPendingNormalMax;
         if (bonus > 3) bonus = 3;
         /* v8: while the scene-layout end has the HUD demo-hidden, keep feeding
          * gauge/text (native-sanctioned on killed layouts — the stock ctrl ctor
@@ -1268,16 +1277,16 @@ static void ApplyHealth(int hp) {
     if (hp < 0) hp = 0;
     if (sPendingMaxHealth < PATCH_0009_P2_HEALTH_MAX)
         sPendingMaxHealth = PATCH_0009_P2_HEALTH_MAX;
-    if (sPendingMaxHealth > 6)
-        sPendingMaxHealth = 6;
+    if (sPendingMaxHealth > 9)
+        sPendingMaxHealth = 9;
     if (hp > sPendingMaxHealth) hp = sPendingMaxHealth;
     /* Green normal tier: the first three hearts. Denominator is the NORMAL max
      * (3), so the gauge saturates full at hp>=3 (frame clamps at 0) and any
      * surplus is shown by the blue overlay — not squeezed into the green bar.
      * For the verified hp<=3 case this is identical to the old hp/max formula. */
     int greenHp = hp;
-    if (greenHp > kP2NormalMax) greenHp = kP2NormalMax;
-    const float frame = sGaugeMax - sGaugeMax * (float)greenHp / (float)kP2NormalMax;
+    if (greenHp > sPendingNormalMax) greenHp = sPendingNormalMax;
+    const float frame = sGaugeMax - sGaugeMax * (float)greenHp / (float)sPendingNormalMax;
     auto setCount = OcoopFn<void (*)(void*, float)>(PatchOffsets::CounterLifeSetCount);
     auto setPaneString = OcoopFn<void (*)(void*, const char*, const char16_t*)>(
         PatchOffsets::LayoutSetPaneString);
@@ -1286,7 +1295,8 @@ static void ApplyHealth(int hp) {
     ApplyBonus(hp);
 }
 
-static void NotifyHealth(int hp, int maxHealth) {
+static void NotifyHealth(int hp, int maxHealth, int normalMax) {
+    sPendingNormalMax = normalMax;
     sPendingHealth = hp;
     sPendingMaxHealth = maxHealth;
     ApplyHealth(hp);
@@ -3009,6 +3019,7 @@ namespace patch0008 {
 
 #if PATCH_0009_ENABLED
 namespace patch0009 {
+    static int sP2NormalMax = PATCH_0009_P2_HEALTH_MAX;
     static int sP2Health = PATCH_0009_P2_HEALTH_MAX;
     static int sP2MaxHealth = PATCH_0009_P2_HEALTH_MAX;
     static bool sP2HealthValid = false;
@@ -3033,12 +3044,12 @@ namespace patch0009 {
         return IsPtr8(holder) ? holder : 0;
     }
 
-    static int ReadNativeMaxHealth(void* actor) {
+    static int ReadNormalMaxHealth(void* actor) {
         uintptr_t holder = GetGameDataHolder(actor);
         if (!IsPtr8(holder))
             return PATCH_0009_P2_HEALTH_MAX;
         auto getMax = OcoopFn<int (*)(uintptr_t)>(
-            PatchOffsets::GameDataGetPlayerHitPointMaxCurrent);
+            PatchOffsets::GameDataNormalMax);
         int maxHealth = getMax(holder);
         if (maxHealth < PATCH_0009_P2_HEALTH_MAX)
             maxHealth = PATCH_0009_P2_HEALTH_MAX;
@@ -3048,11 +3059,12 @@ namespace patch0009 {
     }
 
     static void ResetP2Health(void* actor) {
-        sP2MaxHealth = ReadNativeMaxHealth(actor);
+        sP2NormalMax = ReadNormalMaxHealth(actor);
+        sP2MaxHealth = sP2NormalMax;
         sP2Health = sP2MaxHealth;
         sP2HealthValid = true;
 #if PATCH_0014_ENABLED
-        p2hud::NotifyHealth(sP2Health, sP2MaxHealth);
+        p2hud::NotifyHealth(sP2Health, sP2MaxHealth, sP2NormalMax);
 #endif
     }
 
@@ -3090,13 +3102,14 @@ namespace patch0009 {
     }
 
     static void GrantP2LifeUp() {
+        if (!sP2HealthValid || sP2Terminal)
+            return;
         int oldMax = sP2MaxHealth;
-        sP2MaxHealth = 6;
-        if (!sP2Terminal)
-            sP2Health = sP2MaxHealth;
+        sP2MaxHealth = sP2NormalMax + ocoop::health::BonusHearts;
+        sP2Health = sP2MaxHealth;
         sP2HealthValid = true;
 #if PATCH_0014_ENABLED
-        p2hud::NotifyHealth(sP2Health, sP2MaxHealth);
+        p2hud::NotifyHealth(sP2Health, sP2MaxHealth, sP2NormalMax);
 #endif
         Logging.Log("[OCoop] PATCH-0009 p2 Life-Up event %d->%d hp=%d",
                     oldMax, sP2MaxHealth, sP2Health);
@@ -3110,7 +3123,7 @@ namespace patch0009 {
         sP2Health = sP2MaxHealth;
 #if PATCH_0014_ENABLED
         if (touchHud)
-            p2hud::NotifyHealth(sP2Health, sP2MaxHealth);
+            p2hud::NotifyHealth(sP2Health, sP2MaxHealth, sP2NormalMax);
 #endif
         Logging.Log("[OCoop] PATCH-0009 moon-heal route=%s p2 %d->%d/%d hud=%d",
                     route, before, sP2Health, sP2MaxHealth, touchHud ? 1 : 0);
@@ -3119,7 +3132,7 @@ namespace patch0009 {
     static bool IsP2(void* actor) {
         if (!IsPtr8((uintptr_t)actor))
             return false;
-        auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
+        auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
         return getPlayerActor(actor, 1) == actor;
     }
 
@@ -3291,7 +3304,7 @@ namespace patch0009 {
         int before = sP2Health;
         sP2Health = 0;
 #if PATCH_0014_ENABLED
-        p2hud::NotifyHealth(sP2Health, sP2MaxHealth);
+        p2hud::NotifyHealth(sP2Health, sP2MaxHealth, sP2NormalMax);
 #endif
         Logging.Log("[OCoop] PATCH-0018 p2 direct-dead hp=%d->0 reason=%s actor=%p",
                     before, reason, actor);
@@ -3406,6 +3419,11 @@ namespace patch0009 {
 
         *(unsigned char*)(self + 0x10) = 1;
         *(int*)(self + 0x14) = damageInvalid;
+#if OCOOP_GAME == 130
+        auto blocksDamage = OcoopFn<bool (*)(const void*)>(PatchOffsets::DamagePreventionGate);
+        if (blocksDamage((const unsigned char*)actor + 0x20))
+            return true;
+#endif
         if (!force && *(unsigned char*)(self + 0x1c) != 0)
             return true;
 
@@ -3417,11 +3435,10 @@ namespace patch0009 {
 #if OCOOP_DEV_DIAGNOSTICS
 #include "program/diagnostics_private/fragment_035.inc"
 #endif
-        if (sP2Health > 0)
-            --sP2Health;
-        if (sP2MaxHealth > PATCH_0009_P2_HEALTH_MAX &&
-            sP2Health <= PATCH_0009_P2_HEALTH_MAX) {
-            sP2MaxHealth = PATCH_0009_P2_HEALTH_MAX;
+        sP2Health = ocoop::health::AfterHit(sP2Health);
+        int maximum = ocoop::health::MaxAfterHit(sP2Health, sP2NormalMax, sP2MaxHealth);
+        if (maximum != sP2MaxHealth) {
+            sP2MaxHealth = maximum;
             Logging.Log("[OCoop] PATCH-0009 p2 bonus tier consumed; max=%d hp=%d",
                         sP2MaxHealth, sP2Health);
         }
@@ -3431,7 +3448,7 @@ namespace patch0009 {
         if (*(int*)(self + 0x2c) < 120)
             *(int*)(self + 0x2c) = 0;
 #if PATCH_0014_ENABLED
-        p2hud::NotifyHealth(sP2Health, sP2MaxHealth);
+        p2hud::NotifyHealth(sP2Health, sP2MaxHealth, sP2NormalMax);
 #endif
 
         Logging.Log("[OCoop] PATCH-0009 p2 %s hp=%d->%d actor=%p",
@@ -3613,7 +3630,7 @@ static void SetupHealthP2() {
         return;
     }
     patch0009::sP2Health = 1;
-    p2hud::NotifyHealth(1, patch0009::sP2MaxHealth);
+    p2hud::NotifyHealth(1, patch0009::sP2MaxHealth, patch0009::sP2NormalMax);
     sMessage = "P2 HP IS 1";
     Logging.Log("[OCoop] P0-LAB issue=%d P2 private health prepared 1/%d",
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
@@ -5582,8 +5599,145 @@ HOOK_DEFINE_REPLACE(Patch0015TeamMissGate) {
 #endif
 
 #if PATCH_0009_ENABLED
+// These native judges consult the save-file life counter before the
+// actor-specific death animation. Preserve each judge's second condition.
+HOOK_DEFINE_TRAMPOLINE(PlayerDeadJudge) {
+    static bool Callback(const void* judge) {
+        void* actor = static_cast<void* const*>(judge)[1];
+        if (!patch0009::sP2HealthValid || !patch0009::IsP2(actor))
+            return Orig(judge);
+        auto actorDead = OcoopFn<bool (*)(const void*)>(PatchOffsets::ActorIsDead);
+        return ocoop::health::IsDown(patch0009::sP2Health, patch0009::sP2Terminal)
+            || actorDead(actor);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(PlayerDeathDrawJudge) {
+    static bool Callback(const void* judge) {
+        auto fields = static_cast<void* const*>(judge);
+        if (!patch0009::sP2HealthValid || !patch0009::IsP2(fields[1]))
+            return Orig(judge);
+        auto draw = OcoopFn<bool (*)(const void*)>(PatchOffsets::DeathTypeDrawForward);
+        return ocoop::health::IsDown(patch0009::sP2Health, patch0009::sP2Terminal)
+            && draw(fields[2]);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(PlayerLastHeart) {
+    static bool Callback(const void* actor) {
+        if (patch0009::sP2HealthValid && patch0009::IsP2((void*)actor))
+            return ocoop::health::IsLastHeart(patch0009::sP2Health);
+        return Orig(actor);
+    }
+};
+
+#if OCOOP_GAME == 130
+namespace heartpickup {
+// The receiving item owns the scope. Nested collisions restore their caller.
+static const void* sP2Item = nullptr;
+static bool sP2AssistUpdate = false;
+
+HOOK_DEFINE_TRAMPOLINE(AssistRecovery) {
+    static void Callback(void* keeper, bool canRecover) {
+        const bool previous = sP2AssistUpdate;
+        sP2AssistUpdate = patch0009::sP2HealthValid &&
+            patch0009::IsP2(*static_cast<void**>(keeper));
+        Orig(keeper, canRecover);
+        sP2AssistUpdate = previous;
+    }
+};
+
+static bool FromP2(const void* item, const void* sensor) {
+    if (!patch0009::sP2HealthValid || !IsPtr8((uintptr_t)sensor))
+        return false;
+    auto getPlayer = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
+    auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
+    uintptr_t p2 = (uintptr_t)getPlayer(item, 1);
+    uintptr_t host = (uintptr_t)hostOf(sensor);
+    if (!IsPtr8(p2) || !IsPtr8(host))
+        return false;
+    if (host == p2)
+        return true;
+    uintptr_t keeper = *(uintptr_t*)(p2 + 0x208);
+    return IsPtr8(keeper) && (host == *(uintptr_t*)(keeper + 0x08) ||
+        (*(uintptr_t*)(keeper + 0x70) && host == *(uintptr_t*)(keeper + 0x68)));
+}
+
+template<ptrdiff_t Address>
+struct Receive : exl::hook::impl::TrampolineHook<Receive<Address>> {
+    static bool Callback(void* item, const void* msg, void* other, void* self) {
+        const bool p2 = FromP2(item, other);
+        if (p2 && patch0009::sP2Terminal)
+            return false;
+        ocoop::health::PickupScope scope(sP2Item, p2 ? item : nullptr);
+        return Receive::Orig(item, msg, other, self);
+    }
+};
+
+static uintptr_t Offset(void* address) {
+    return (uintptr_t)address - (uintptr_t)exl::util::modules::GetTargetOffset(0);
+}
+HOOK_DEFINE_TRAMPOLINE(IsFull) {
+    static bool Callback(uintptr_t holder) {
+        const auto caller = Offset(__builtin_return_address(0));
+        if (sP2AssistUpdate && caller == PatchOffsets::AssistFullReturn)
+            return patch0009::sP2Health >= patch0009::sP2MaxHealth;
+        if (sP2Item && (caller == PatchOffsets::HeartFullReturn ||
+                        caller == PatchOffsets::Heart2DFullReturn))
+            return patch0009::sP2Health >= patch0009::sP2MaxHealth;
+        return Orig(holder);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(IsFullWithLifeUp) {
+    static bool Callback(uintptr_t holder) {
+        const auto caller = Offset(__builtin_return_address(0));
+        if (sP2Item && (caller == PatchOffsets::LifeUpFullReturn ||
+                        caller == PatchOffsets::LifeUp2DFullReturn))
+            return patch0009::sP2Health >= patch0009::sP2NormalMax + ocoop::health::BonusHearts;
+        return Orig(holder);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(LifeUpRoute) {
+    static int Callback(uintptr_t holder) {
+        const auto caller = Offset(__builtin_return_address(0));
+        if (sP2AssistUpdate && (caller == PatchOffsets::AssistReadReturn ||
+            caller == PatchOffsets::AssistChangedReturn || caller == PatchOffsets::AssistHealedReturn))
+            return patch0009::sP2Health;
+        // These two results are used only to choose the immediate award or
+        // the deferred single-player cutscene. The immediate path preserves
+        // the original item effects and still has the collecting sensor.
+        if (sP2Item && (caller == PatchOffsets::LifeUpRouteReturn ||
+                        caller == PatchOffsets::LifeUp2DRouteReturn))
+            return patch0009::sP2NormalMax + ocoop::health::BonusHearts + 1;
+        return Orig(holder);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(RecoverOne) {
+    static void Callback(const void* actor) {
+        if (actor && (actor == sP2Item || (patch0009::sP2HealthValid &&
+                                          patch0009::IsP2((void*)actor)))) {
+            if (!patch0009::sP2Terminal) {
+                patch0009::sP2Health = ocoop::health::AfterHeart(
+                    patch0009::sP2Health, patch0009::sP2MaxHealth);
+#if PATCH_0014_ENABLED
+                p2hud::NotifyHealth(patch0009::sP2Health, patch0009::sP2MaxHealth, patch0009::sP2NormalMax);
+#endif
+            }
+            return;
+        }
+        Orig(actor);
+    }
+};
+}
+#endif
 HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
     static void Callback(const void* actor) {
+#if OCOOP_GAME == 130
+        if (actor && (actor == heartpickup::sP2Item ||
+                      (patch0009::sP2HealthValid && patch0009::IsP2((void*)actor)))) {
+            patch0009::GrantP2LifeUp();
+            return;
+        }
+        Orig(actor);
+#else
         Orig(actor);
         const char* collector = patch0009::IsP2((void*)actor) ? "P2" :
                                 (patch0009::IsP1((void*)actor) ? "P1" : "other");
@@ -5591,6 +5745,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
         Logging.Log("[OCoop] PATCH-0009 Life-Up broadcast collector=%s actor=%p p2hp=%d p2max=%d",
                     collector, actor, patch0009::sP2Health,
                     patch0009::sP2MaxHealth);
+#endif
     }
 };
 #endif
@@ -5600,6 +5755,15 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
  * only when rs::isActiveDemo(shine) is false (runtime-confirmed lr 0x1d2de0). */
 HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealActorMax) {
     static void Callback(const void* actor) {
+#if OCOOP_GAME == 130
+        if (heartpickup::Offset(__builtin_return_address(0)) == PatchOffsets::PersonalFullHealReturn) {
+            if (patch0009::IsP2((void*)actor))
+                patch0009::HealP2Full("personal", true);
+            else
+                Orig(actor);
+            return;
+        }
+#endif
         Orig(actor);
         patch0009::HealP2Full("actor-max", true);
     }
@@ -5611,14 +5775,14 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealSystemMax) {
         const uintptr_t lr = (uintptr_t)__builtin_return_address(0);
         Orig(holder);
         const uintptr_t base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        // Mod-initiated restores (including P1 partner respawn) are personal.
+        if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr))
+            return;
         const uintptr_t lrNso = (lr >= base) ? lr - base : 0;
-        const bool mainModule = exl::util::GetMainModuleInfo().m_Text.InRange(lr);
 #if OCOOP_GAME == 130
-        // The 1.0.0 in-scene return address is not portable. Keep the heal but
-        // leave the scene HUD alone when a native caller's lifetime is unknown.
-        const bool sceneAlive = !mainModule;
+        const bool sceneAlive = lrNso == PatchOffsets::MoonDemoHealReturn;
 #else
-        const bool sceneAlive = !mainModule || lrNso == 0x4dc6b4;
+        const bool sceneAlive = lrNso == 0x4dc6b4;
 #endif
         if (!sceneAlive) {
             Logging.Log("[OCoop] PATCH-0009 moon-heal system-max sequence-level lr_nso=0x%lx hud-skip",
@@ -6681,6 +6845,21 @@ extern "C" void exl_main(void* x0, void* x1) {
     Logging.Log("[OCoop] PATCH-0027 armed (Grand Shine type 2 credits three private moons; repeat selector preserved)");
 #endif
 #if PATCH_0009_ENABLED
+    PlayerDeadJudge::InstallAtOffset(PatchOffsets::PlayerJudgeDead);
+    PlayerDeathDrawJudge::InstallAtOffset(PatchOffsets::PlayerJudgeDrawForward);
+    PlayerLastHeart::InstallAtOffset(PatchOffsets::PlayerFunctionIsPlayerHitPointOne);
+#if OCOOP_GAME == 130
+    using namespace heartpickup;
+    AssistRecovery::InstallAtOffset(PatchOffsets::AssistRecoveryUpdate);
+    Receive<PatchOffsets::HeartReceive>::InstallAtOffset(PatchOffsets::HeartReceive);
+    Receive<PatchOffsets::Heart2DReceive>::InstallAtOffset(PatchOffsets::Heart2DReceive);
+    Receive<PatchOffsets::LifeUpReceive>::InstallAtOffset(PatchOffsets::LifeUpReceive);
+    Receive<PatchOffsets::LifeUp2DReceive>::InstallAtOffset(PatchOffsets::LifeUp2DReceive);
+    IsFull::InstallAtOffset(PatchOffsets::HealthIsFull);
+    IsFullWithLifeUp::InstallAtOffset(PatchOffsets::HealthIsFullWithLifeUp);
+    LifeUpRoute::InstallAtOffset(PatchOffsets::GameDataGetPlayerHitPoint);
+    RecoverOne::InstallAtOffset(PatchOffsets::RecoverOneHeart);
+#endif
     Patch0009P2Damage::InstallAtOffset(PatchOffsets::PlayerDamageKeeperDamage);
     Patch0009P2DamageForce::InstallAtOffset(PatchOffsets::PlayerDamageKeeperDamageForce);
     Patch0009P2Dead::InstallAtOffset(PatchOffsets::PlayerDamageKeeperDead);

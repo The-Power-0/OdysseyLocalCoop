@@ -17,3 +17,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/recovery_policy_test.cpp -o /tmp/ocoop-recovery-policy-test
           /tmp/ocoop-recovery-policy-test
+      - name: Compile and run per-player health regression tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/player_health_test.cpp -o /tmp/ocoop-health-test
+          /tmp/ocoop-health-test

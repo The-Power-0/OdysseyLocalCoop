@@ -31,15 +31,15 @@ struct Name {
 struct Outfit { Name body{}, hat{}; };
 struct Context {
     unsigned generation = 0;
-    int saveSlot = kUnknown;
+    std::int64_t saveKey = 0;
     int player = kUnknown;
     int controller = kUnknown;
 };
 constexpr bool Valid(const Context& c) {
-    return c.saveSlot >= 0 && (c.player == 0 || c.player == 1) && c.controller >= 0;
+    return c.saveKey != 0 && (c.player == 0 || c.player == 1) && c.controller >= 0;
 }
 constexpr bool Same(const Context& a, const Context& b) {
-    return a.generation == b.generation && a.saveSlot == b.saveSlot &&
+    return a.generation == b.generation && a.saveKey == b.saveKey &&
            a.player == b.player && a.controller == b.controller;
 }
 struct Ticket { Context owner{}; std::uint64_t sequence = 0; };
@@ -106,6 +106,44 @@ private:
     Ticket ticket_{};
     MenuKind kind_ = MenuKind::Closet;
     Outfit equipped_{}, preview_{};
+};
+
+// Bounded in-memory record table for a verified save identity. No implicit
+// eviction (which could discard a different save's appearance), and no file
+// writes here. A native adapter must verify inventory again before applying.
+class SaveOutfits {
+public:
+    static constexpr unsigned kCapacity = 16;
+    const Outfit* Find(std::int64_t key) const {
+        if (!key) return nullptr;
+        for (const auto& row : rows_) if (row.key == key) return &row.outfit;
+        return nullptr;
+    }
+    bool Put(std::int64_t key, const Outfit& outfit) {
+        if (!key || !ValidPart(outfit.body) || !ValidPart(outfit.hat)) return false;
+        Row* free = nullptr;
+        for (auto& row : rows_) {
+            if (row.key == key) { row.outfit = outfit; return true; }
+            if (!row.key && !free) free = &row;
+        }
+        if (!free) return false;
+        *free = {key, outfit};
+        return true;
+    }
+    bool Erase(std::int64_t key) {
+        if (!key) return false;
+        for (auto& row : rows_) if (row.key == key) { row = {}; return true; }
+        return false;
+    }
+private:
+    static bool ValidPart(const Name& part) {
+        // Empty means inherit default, not an archive name.
+        if (!part.Present()) return true;
+        Name copy;
+        return copy.Assign(part.text);
+    }
+    struct Row { std::int64_t key = 0; Outfit outfit{}; };
+    Row rows_[kCapacity]{};
 };
 
 } // namespace ocoop::wardrobe

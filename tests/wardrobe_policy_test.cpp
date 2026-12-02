@@ -7,10 +7,10 @@ int main() {
     Outfit p1{}, p2{};
     assert(p1.body.Assign("Mario") && p1.hat.Assign("Mario"));
     assert(p2.body.Assign("MarioColorLuigi") && p2.hat.Assign("MarioColorLuigi"));
-    Context one{7, 0, 0, 0}, two{7, 0, 1, 1};
+    Context one{7, 0x100000001LL, 0, 0}, two{7, 0x100000001LL, 1, 1};
     Session menu;
     Ticket a{}, b{};
-    assert(!menu.Begin({7,-1,1,1}, MenuKind::Shop, p2, b));
+    assert(!menu.Begin({7,0,1,1}, MenuKind::Shop, p2, b));
     assert(menu.Begin(two, MenuKind::Shop, p2, b));
     assert(!menu.Begin(one, MenuKind::Closet, p1, a));
     assert(!menu.Preview(b, one, Part::Body, "MarioBuilder", true));
@@ -43,7 +43,7 @@ int main() {
     assert(!menu.Accept(stale, changed, Part::Body, "Mario", true, true, true));
     assert(menu.Begin(changed, MenuKind::Closet, p2, b));
     assert(!menu.Close(stale, changed, p2));
-    auto switched = changed; switched.saveSlot++;
+    auto switched = changed; switched.saveKey++;
     menu.Observe(switched);
     assert(!menu.Active());
     assert(menu.Begin(switched, MenuKind::Shop, p2, b));
@@ -59,5 +59,22 @@ int main() {
     assert(n.Assign("Mario"));
     assert(!n.Assign("Mario/Bad"));
     assert(!std::strcmp(n.text, "Mario"));
+    SaveOutfits saved;
+    assert(!saved.Put(0, p2));
+    assert(saved.Put(0x100000001LL, p2));
+    assert(saved.Put(1, p1)); // distinct 64-bit keys, same low bits
+    assert(!std::strcmp(saved.Find(0x100000001LL)->body.text, "MarioBuilder"));
+    assert(!std::strcmp(saved.Find(1)->body.text, "Mario"));
+    assert(!saved.Find(2));
+    Outfit corrupt = p1;
+    corrupt.body.text[0] = '/';
+    assert(!saved.Put(1, corrupt));
+    assert(!std::strcmp(saved.Find(1)->body.text, "Mario"));
+    for (int i=2; i<16; ++i) assert(saved.Put(i, p1));
+    assert(!saved.Put(16, p1));
+    assert(saved.Erase(1));
+    assert(saved.Put(16, p1));
+    assert(!saved.Find(1));
+    assert(saved.Find(0x100000001LL));
     return 0;
 }

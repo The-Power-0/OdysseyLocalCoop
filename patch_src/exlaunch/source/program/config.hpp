@@ -23,6 +23,7 @@ struct Settings {
     bool experimentalDoorOwnership;
     bool storyOwnershipTrace;
     bool wardrobeTrace;
+    bool wardrobeInputExperiment;
 
     bool coinRaceEnabled;
     int coinRaceTarget;

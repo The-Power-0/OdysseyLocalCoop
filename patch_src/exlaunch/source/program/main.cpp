@@ -1157,7 +1157,7 @@ static uintptr_t Caller(uintptr_t lr) {
     if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr)) return 0;
     return lr - (uintptr_t)exl::util::modules::GetTargetOffset(0);
 }
-static void Layout(const char* archive, uintptr_t lr) {
+[[maybe_unused]] static void Layout(const char* archive, uintptr_t lr) {
     if (!sEnabled.load(std::memory_order_relaxed) || !archive) return;
     ocoop::wardrobe::Name name;
     if (!name.Assign(archive)) return;

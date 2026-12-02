@@ -2,6 +2,15 @@
 
 All notable public changes will be documented here.
 
+## v0.1.0-alpha.9
+
+- Ownership Core: centralized actor/controller lookup, generation-safe event and pickup scopes, capture-aware identity, recovery and transition isolation.
+- Experimental opt-in 1.4.1 door bind routing and bounded boss/cinematic diagnostic traces. Native gameplay verification is still required.
+
+## v0.1.0-alpha.8
+
+- Independent player damage, last-heart decisions, standard hearts, Life-Ups and recovery routing (PR #62).
+
 ## v0.1.0-alpha.5
 
 ### Added

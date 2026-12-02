@@ -15,10 +15,8 @@ namespace exl::setting {
     /* How large the fake .bss heap will be. */
     constexpr size_t HeapSize = 0x5000;
 
-    /* How large the JIT area will be for hooks. OCoop reached the stock
-     * 40-trampoline ceiling on PATCH-0047; one extra page raises the pool to
-     * 61 slots while keeping the allocation page-aligned. */
-    constexpr size_t JitSize = 0x3000;
+    /* Space for the gameplay and collector-specific health trampolines. */
+    constexpr size_t JitSize = 0x4000;
 
     /* How large the area will be inline hook pool. */
     constexpr size_t InlinePoolSize = 0x1000;

@@ -6695,6 +6695,61 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
                         generation, d1, d2);
         Orig(self);
     }
+    // Read-only discovery, executed once at startup on the build-gated
+    // target. Report offsets/decoded control flow, not game binary contents.
+    static void DescribeExecutable() {
+        using namespace ocoop::wardrobe;
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        const auto& code = exl::util::GetMainModuleInfo().m_Text;
+        const uintptr_t returns[] = {0x4ffa30, 0x482718, 0x1cb26c};
+        Logging.Log("[OCoop] WARDROBE V5 executable discovery; V4 candidate retired");
+        for (auto ret : returns) {
+            const uintptr_t call = base + ret - 4;
+            if (!code.InRange(call)) continue;
+            const auto insn = *reinterpret_cast<const uint32_t*>(call);
+            const auto dest = DirectBranchTarget(insn, call);
+            Logging.Log("[OCoop] WARDROBE MAP observed-return=0x%lx direct-call=%d target=0x%lx",
+                        (unsigned long)ret, IsDirectCall(insn),
+                        (unsigned long)(dest && code.InRange(dest) ? dest - base : 0));
+            // A nearby prologue is only a candidate, not a proved function
+            // boundary. Stop searching backwards across a native return.
+            uintptr_t candidate = 0;
+            for (unsigned back = 4; back <= 0x300; back += 4) {
+                if (call < base + back || !code.InRange(call - back)) break;
+                const auto word = *reinterpret_cast<const uint32_t*>(call - back);
+                if (IsReturn(word)) break;
+                if (players::CandidateDoorEntry(word)) candidate = call - back;
+            }
+            Logging.Log("[OCoop] WARDROBE MAP return=0x%lx frame-candidate=0x%lx",
+                        (unsigned long)ret, (unsigned long)(candidate ? candidate - base : 0));
+            const uintptr_t first = candidate ? candidate : call - 0x100;
+            unsigned count = 0;
+            for (uintptr_t pc = first; pc <= call + 0x100 && count < 48; pc += 4) {
+                if (!code.InRange(pc)) break;
+                const auto word = *reinterpret_cast<const uint32_t*>(pc);
+                if (pc > call && IsReturn(word)) break;
+                if (!IsDirectCall(word)) continue;
+                const auto target = DirectBranchTarget(word, pc);
+                if (!target || !code.InRange(target)) continue;
+                ++count;
+                Logging.Log("[OCoop] WARDROBE MAP return=0x%lx call=0x%lx target=0x%lx",
+                            (unsigned long)ret, (unsigned long)(pc-base), (unsigned long)(target-base));
+            }
+            if (!candidate || code.m_Size > 0x2000000) continue;
+            // Find direct callers of the candidate frame entry. This is a
+            // bounded static search; no guessed address is executed.
+            unsigned refs = 0;
+            const uintptr_t begin = code.m_Start;
+            const uintptr_t end = begin + code.m_Size;
+            for (uintptr_t pc = begin; pc + 4 <= end && refs < 32; pc += 4) {
+                const auto word = *reinterpret_cast<const uint32_t*>(pc);
+                if (!BranchTargets(word, pc, candidate)) continue;
+                ++refs;
+                Logging.Log("[OCoop] WARDROBE MAP candidate=0x%lx xref=0x%lx link=%d",
+                            (unsigned long)(candidate-base), (unsigned long)(pc-base), IsDirectCall(word));
+            }
+        }
+    }
     static void InstallCandidate() {
         const auto begin = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kControl);
         const auto target = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kRequestIcon);
@@ -7408,7 +7463,8 @@ extern "C" void exl_main(void* x0, void* x1) {
 #if PATCH_0050_ENABLED
     Patch0050BalloonWait::InstallAtOffset(PatchOffsets::EventFlowNodeMessageBalloonExeWait);
 #if OCOOP_GAME == 130
-    WardrobeClosetControl::InstallCandidate();
+    // V4's candidate failed on the actual 1.4.1 executable. Do not install it.
+    WardrobeClosetControl::DescribeExecutable();
 #endif
     Patch0050TalkTextAnim::InstallAtOffset(PatchOffsets::TalkMessageExeTextAnim);
     Patch0050TalkIconWait::InstallAtOffset(PatchOffsets::TalkMessageExeIconWait);

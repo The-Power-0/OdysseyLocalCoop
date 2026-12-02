@@ -102,5 +102,33 @@ int main() {
     ids[1] = {}; // solo mode / actor teardown
     assert(ResolveRelated(&cap2, 2, identities).slot == kUnknown);
     assert(ResolveRelated(&other, 2, identities).source == Source::Unknown);
+    // A semantic event must not redirect any native query by itself.
+    EventFrame active{};
+    {
+        EventScope moon(active, current.generation, EventKind::Moon, DirectOwner(1));
+        const EventFrame snapshot = active;
+        assert(active.owner.slot == 1 && active.kind == EventKind::Moon);
+        assert(Select(current, &oldHolder, 0) == 0);
+        assert(AcceptedSlot(snapshot, current.generation, false) == kUnknown);
+        assert(AcceptedSlot(snapshot, current.generation, true) == 1);
+        {
+            EventScope boss(active, current.generation, EventKind::Boss, {});
+            assert(active.kind == EventKind::Boss);
+            assert(AcceptedSlot(active, current.generation, true) == kUnknown);
+        }
+        assert(active.kind == EventKind::Moon && active.owner.slot == 1);
+        {
+            EventScope capture(active, current.generation, EventKind::Capture,
+                               DirectOwner(0));
+            assert(AcceptedSlot(active, current.generation, true) == 0);
+            Invalidate(current);
+            active = {};
+            active.generation = current.generation;
+            assert(AcceptedSlot(snapshot, current.generation, true) == kUnknown);
+        }
+        assert(active.kind == EventKind::None);
+    }
+    assert(active.kind == EventKind::None);
+    assert(active.generation == current.generation);
     return 0;
 }

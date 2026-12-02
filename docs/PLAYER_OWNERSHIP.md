@@ -32,7 +32,7 @@ Enable the existing Development Lab debug menu in settings.ini. Open the menu af
 [OCoop] OWNER event=3 owner=1 source=1 generation=2 accepted=1 stale=0
 ```
 
-This is an illustrative line, not captured gameplay evidence. Event codes: 1 pipe, 2 painting, 3 Moon, 4 capture, 5 capture end (6 door, 7 boss, 8 cinematic reserved for future reviewed adapters). Owner 0 is P1; 1 is P2; -1 unresolved. Source 0 unknown, 1 actor, 2 cap, 3 active capture. An accepted stale event must not credit the new scene. Traces are limited to 48 per event kind per session; absence of a trace is not proof the interaction did not occur. Existing pipe diagnostics currently emphasize P2 binds.
+This is an illustrative line, not captured gameplay evidence. Event codes: 1 pipe, 2 painting, 3 Moon, 4 capture, 5 capture end (6 door, 7 boss, 8 cinematic reserved for future reviewed adapters). Owner 0 is P1; 1 is P2; -1 unresolved. Source 0 unknown, 1 actor, 2 cap, 3 active capture. An accepted stale event must not credit the new scene. Traces are limited to 48 per event kind per session; absence of a trace is not proof the interaction did not occur. Pipe bind traces include P1, P2 and unresolved owners when the debug menu is enabled. The menu also logs controller connectivity and whether the resolved ports are distinct.
 
 Test on a disposable 1.4.1 Ryujinx save before playing the main save. Repeat on 1.0.0 before claiming parity; hardware validation is separate. Report build commit, game version, controller configuration, initiator, expected/actual outcome, and redacted [OCoop] trace. Never attach game dumps, keys or executable files.
 
@@ -47,3 +47,11 @@ Test on a disposable 1.4.1 Ryujinx save before playing the main save. Repeat on 
 7. Stage travel, death/recovery, camera, and 1P/2P switch regression.
 
 Host policy tests model nested events, unknown owners, holder reuse, scene invalidation and capture aliases. Native execution still needs gameplay validation.
+
+## Scene-local callback isolation
+
+Health item and assist recovery scopes, capture-demo shield bookkeeping, and competition count-up attribution are generation-gated. Nested calls restore their previous state only within the same scene generation. Native actor lookups discard results if the generation changes, and a scoped redirect requires both registered actor identities to match the selected holder. This does not change the health award rules or add new native entry points.
+
+## Obtaining a test build
+
+Use the successful **Build release package** workflow for the exact commit of PR #63 you intend to test. Download the 1.4.1 Ryujinx artifact, extract the outer GitHub artifact ZIP if needed, and install the enclosed mod's exefs/romfs together, replacing the previous OdysseyTogether mod (do not leave competing copies active). Keep the previous working mod and a disposable save backup outside the active mod directory. Record the commit SHA with your results. Do not mistake a previously successful workflow artifact for the latest revision.

@@ -1032,6 +1032,32 @@ static int SenderSlot(const void* anchor, const void* sensor, int count = 2,
     auto host = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost)(sensor);
     return SlotOf(anchor, host, count);
 }
+#if OCOOP_GAME == 130
+static ActorIdentity IdentityAt(const void* anchor, int slot) {
+    ActorIdentity id{};
+    id.actor = ActorAt(anchor, slot);
+    if (!id.actor) return id;
+    // The same verified PlayerHackKeeper chain used by PR #62.
+    const uintptr_t keeper = *(const uintptr_t*)((uintptr_t)id.actor + 0x208);
+    if (!IsPtr8(keeper)) return id;
+    const uintptr_t cap = *(const uintptr_t*)(keeper + 0x08);
+    if (IsPtr8(cap)) id.cap = (const void*)cap;
+    if (*(const uintptr_t*)(keeper + 0x70)) {
+        const uintptr_t captured = *(const uintptr_t*)(keeper + 0x68);
+        if (IsPtr8(captured)) id.capture = (const void*)captured;
+    }
+    return id;
+}
+static Owner RelatedSender(const void* anchor, const void* sensor) {
+    if (!IsPtr8((uintptr_t)anchor) || !IsPtr8((uintptr_t)sensor)) return {};
+    const auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
+    const void* host = hostOf(sensor);
+    if (!IsPtr8((uintptr_t)host)) return {};
+    return ResolveRelated(host, 2, [anchor](int slot) {
+        return IdentityAt(anchor, slot);
+    });
+}
+#endif
 static int ControllerPort(int slot) {
     if (!ValidSlot(slot)) return -1;
     return OcoopFn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort)(slot);
@@ -5690,20 +5716,8 @@ HOOK_DEFINE_TRAMPOLINE(AssistRecovery) {
 };
 
 static bool FromP2(const void* item, const void* sensor) {
-    if (!patch0009::sP2HealthValid || !IsPtr8((uintptr_t)sensor))
-        return false;
-    auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-    uintptr_t p2 = (uintptr_t)players::ActorAt(item, 1);
-    uintptr_t host = (uintptr_t)hostOf(sensor);
-    if (!IsPtr8(p2) || !IsPtr8(host))
-        return false;
-    if (host == p2)
-        return true;
-    uintptr_t keeper = *(uintptr_t*)(p2 + 0x208);
-    return IsPtr8(keeper) && (host == *(uintptr_t*)(keeper + 0x08) ||
-        (*(uintptr_t*)(keeper + 0x70) && host == *(uintptr_t*)(keeper + 0x68)));
+    return patch0009::sP2HealthValid && players::RelatedSender(item, sensor).slot == 1;
 }
-
 template<ptrdiff_t Address>
 struct Receive : exl::hook::impl::TrampolineHook<Receive<Address>> {
     static bool Callback(void* item, const void* msg, void* other, void* self) {

@@ -2,7 +2,7 @@ name: Publish OdysseyTogether release
 
 on:
   push:
-    branches: ['release/v0.1.0-alpha.7']
+    branches: ['release/v0.1.0-alpha.9']
 
 permissions:
   contents: write
@@ -19,6 +19,16 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+
+      - name: Run ownership, health, recovery and guide host tests
+        run: |
+          set -e
+          for test in player_ownership player_health recovery_policy; do
+            g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/"${test}_test.cpp" -o "/tmp/${test}-test"
+            "/tmp/${test}-test"
+          done
+          g++ -std=c++20 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/coop_guide_test.cpp -o /tmp/ocoop-guide-test
+          /tmp/ocoop-guide-test
 
       - name: Build and verify Odyssey 1.4.1
         shell: pwsh

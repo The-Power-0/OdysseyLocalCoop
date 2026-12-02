@@ -1,0 +1,32 @@
+# Crazy Cap — independent player appearance (#23)
+
+## Implementation status
+
+The first increment adds a host-tested wardrobe transaction policy. It is not yet wired to native menus. No new native hooks, save writes, purchases, asset loading or runtime outfit changes are enabled.
+
+## Native research
+
+The [OdysseyDecomp GameDataFunction implementation](https://github.com/MonsterDruide1/OdysseyDecomp/blob/master/src/System/GameDataFunction.cpp) shows that getCurrentCostumeTypeName/getCurrentCapTypeName read the current GameDataFile and wearCostume/wearCap write into the same file. A player-query redirect alone cannot give P2 an independent appearance. The decompilation provides source-level evidence, not verified 1.4.1 addresses or ABI.
+
+Our existing PATCH-0001 B constructs P2 with a copy of PlayerInitInfo, replacing body and cap pointers (+0x18/+0x20) before native initPlayer. This is a known spawn-time application path, not a safe live model-reload API. Do not call initPlayer again on a registered actor.
+
+The comments in main.cpp identify rs::checkTriggerDecideWithRequestIcon as a Closet/CollectBgmSpeaker/CollectionList/HintPhoto path on the original executable. The generic NPC balloon hook is different. Determine the exact 1.4.1 closet and shop entrypoints and receiver subobjects before installing a hook. A generic override would affect unrelated UI.
+
+## Planned adapter boundaries
+
+1. Native prompt/open: resolve the actual initiating actor and controller via the ownership core; capture the verified native save slot and current scene generation. Start a ticket only when opening the native menu succeeds.
+2. Native menu update: lock to that controller, including navigation, confirm and cancel. Keep scoped UI input separate from gameplay input. Invalidate on actor/port loss, stage rebuild, mode or save-slot change. Never retain native object pointers in the policy.
+3. Preview: read native owned/available status; stage body and hat independently. Preview must not write the save or change either live character.
+4. Purchase: native prices, inventory and coins remain authoritative. Invoke purchase exactly once, then confirm ownership. Equip-later leaves equipment unchanged. Do not redirect native currency or inventory.
+5. Equip: preserve P1 native wear calls; for P2 intercept only the confirmed equip action at a verified callsite and maintain a separate outfit. Confirm how native model rebuild works before enabling this. Cancel reverts only unaccepted preview.
+6. Persistence: verify save-slot identity and a writable save mechanism; version records, validate names against owned assets, handle save deletion/copy and account separation. Avoid modifying unknown Nintendo save layouts. Do not use controller port or global settings.ini as a save-slot key.
+7. Stage spawn: consume validated P2 outfit for the current save; fallback to the original settings if absent or unavailable. Ensure native solo startup remains untouched.
+8. Costume gates and special modes: route actual interacting player, not global equipped P1 data; handle paired costumes, 2D/8-bit, captures and random outfits separately.
+
+## Tests
+
+Host policy tests cover exclusive menu ownership, independent body/hat selection, preview isolation, failed or unowned selections, purchase-without-equip, cancellation, stale tickets, scene changes, save switches, controller reassignment and invalid name syntax. Name syntax alone does not establish a valid or owned game asset. Native adapter must verify that separately.
+
+Runtime acceptance: use a disposable save on 1.4.1. P1 and P2 each open shop and wardrobe, browse, cancel, purchase with both coin types, equip now/later, mix hats and bodies, return to gameplay, travel, die and reload. Compare both models and save inventory/coins after every action. Test same item equipped on both players and switch save files. Confirm single-player and inherited 1.0.0 build are unchanged.
+
+Do not upload proprietary binaries, game assets, keys or save data. Store only reviewed offsets, original integration code and sanitized traces.

@@ -156,5 +156,18 @@ int main() {
     }
     assert(item.Get(current.generation) == nullptr);
     assert(!assist.Get(current.generation));
+    // Door routing is opt-in, direct P2 bind only, and never guesses a sender.
+    assert(RouteDoor(true, true, DirectOwner(1)));
+    assert(!RouteDoor(false, true, DirectOwner(1)));
+    assert(!RouteDoor(true, false, DirectOwner(1)));
+    assert(!RouteDoor(true, true, DirectOwner(0)));
+    assert(!RouteDoor(true, true, {}));
+    assert(!RouteDoor(true, true, {1, Source::Cap}));
+    assert(!RouteDoor(true, true, {1, Source::Capture}));
+    assert(CandidateDoorEntry(0xa9bf7bfdu)); // stp x29,x30,[sp,#-16]!
+    assert(CandidateDoorEntry(0xd10103ffu)); // sub sp,sp,#64
+    assert(!CandidateDoorEntry(0x14000000u)); // branch
+    assert(!CandidateDoorEntry(0xd65f03c0u)); // return
+    assert(!CandidateDoorEntry(0x90000000u)); // adrp
     return 0;
 }

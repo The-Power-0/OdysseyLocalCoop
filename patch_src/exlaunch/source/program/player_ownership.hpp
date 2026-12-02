@@ -20,6 +20,41 @@ int ResolveSlot(const void* actor, int count, Lookup lookup) {
     return match;
 }
 
+// Direct actor ownership wins; cap and active capture identities are only
+// considered by event adapters that explicitly opt into those sender types.
+struct ActorIdentity {
+    const void* actor = nullptr;
+    const void* cap = nullptr;
+    const void* capture = nullptr;
+};
+enum class Source { Unknown, Actor, Cap, Capture };
+struct Owner {
+    int slot = kUnknown;
+    Source source = Source::Unknown;
+};
+template<class Lookup>
+Owner ResolveRelated(const void* sender, int count, Lookup lookup) {
+    if (!sender || count < 0 || count > kSlotCount) return {};
+    Owner direct{};
+    Owner related{};
+    bool ambiguousRelated = false;
+    for (int i = 0; i < count; ++i) {
+        const ActorIdentity id = lookup(i);
+        if (!id.actor) continue;
+        if (id.actor == sender) {
+            if (direct.slot != kUnknown) return {};
+            direct = {i, Source::Actor};
+        }
+        const Source source = id.cap == sender ? Source::Cap :
+                              id.capture == sender ? Source::Capture : Source::Unknown;
+        if (source == Source::Unknown) continue;
+        if (related.slot != kUnknown && related.slot != i) ambiguousRelated = true;
+        else related = {i, source};
+    }
+    if (direct.slot != kUnknown) return direct;
+    return ambiguousRelated ? Owner{} : related;
+}
+
 struct QueryFrame {
     const void* holder = nullptr;
     int slot = kUnknown;

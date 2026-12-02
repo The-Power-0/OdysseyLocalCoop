@@ -57,5 +57,31 @@ int main() {
     assert(Select(current, &newHolder, 0) == 0);
     actors[1] = &p2;
     assert(ResolveSlot(&p2, 2, lookup) == 1);
+    // A scene rebuild can occur while nested native calls are still on stack.
+    // Even if allocator reuses the same holder address, neither scope can
+    // resurrect old ownership after invalidation.
+    const unsigned originalGeneration = current.generation;
+    {
+        QueryScope outer(current, {&oldHolder, 1, false, nullptr});
+        {
+            QueryScope inner(current, {&oldHolder, 2, false, nullptr});
+            Invalidate(current);
+            assert(current.generation == originalGeneration + 1);
+            assert(Select(current, &oldHolder, 0) == 0);
+            {
+                QueryScope newScene(current, {&oldHolder, 1, false, nullptr});
+                assert(Select(current, &oldHolder, 0) == 1);
+            }
+            assert(Select(current, &oldHolder, 0) == 0);
+        }
+        assert(Select(current, &oldHolder, 0) == 0);
+    }
+    assert(current.generation == originalGeneration + 1);
+    assert(current.holder == nullptr);
+    assert(Classify(false, false, false) == Availability::Missing);
+    assert(Classify(true, false, false) == Availability::Uninitialized);
+    assert(Classify(true, true, false) == Availability::Active);
+    assert(Classify(true, true, true) == Availability::Down);
+    assert(Classify(true, false, true) == Availability::Down);
     return 0;
 }

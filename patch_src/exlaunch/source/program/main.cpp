@@ -1084,10 +1084,19 @@ static int ControllerPort(int slot) {
 }
 static QueryFrame FrameFor(const void* anchor, int slot) {
     const void* holder = nullptr;
-    if (slot > 0 && ValidSlot(slot) && ActorAt(anchor, slot)) {
-        // Observe the native holder through the existing lookup trampoline.
+    if (slot > 0 && ValidSlot(slot)) {
+        const unsigned generation = sQuery.generation;
+        void* p = ActorAt(anchor, slot);
+        if (!p || generation != sQuery.generation) return {};
+        // Confirm both identities against the observed holder, rather than
+        // assuming any nested native lookup necessarily used this scene.
         void* p1 = ActorAt(anchor, 0, &holder);
-        if (p1 && IsPtr8((uintptr_t)holder))
+        if (generation != sQuery.generation) return {};
+        if (p1 && p1 != p && IsPtr8((uintptr_t)holder) &&
+            ActorFromHolder(holder, 0) == p1 &&
+            generation == sQuery.generation &&
+            ActorFromHolder(holder, slot) == p &&
+            generation == sQuery.generation)
             return {holder, slot, false, nullptr};
 #if OCOOP_GAME == 130
         // Same proven SceneInfo chain used by the existing Spark Pylon hook.
@@ -1099,9 +1108,11 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
             const auto* info = static_cast<const unsigned char*>(getSceneInfo(anchor));
             if (IsPtr8((uintptr_t)info)) {
                 const void* candidate = *reinterpret_cast<const void* const*>(info + 0x58);
-                void* p = ActorAt(anchor, slot);
-                if (p && ActorFromHolder(candidate, 0) == p1 &&
-                    ActorFromHolder(candidate, slot) == p)
+                if (p1 != p && generation == sQuery.generation &&
+                    ActorFromHolder(candidate, 0) == p1 &&
+                    generation == sQuery.generation &&
+                    ActorFromHolder(candidate, slot) == p &&
+                    generation == sQuery.generation)
                     return {candidate, slot, false, nullptr};
             }
         }
@@ -3839,10 +3850,14 @@ static void Tick(void* actor) {
     if (toggle) {
         ocoop::p0lab::Apply(sMenu, Command::Toggle);
         if (sMenu.visible) {
-            Logging.Log("[OCoop] OWNER generation=%u P1=%s port=%d P2=%s port=%d",
+            const int p2Port = players::ControllerPort(1);
+            auto connected = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected);
+            Logging.Log("[OCoop] OWNER generation=%u P1=%s port=%d connected=%d P2=%s port=%d connected=%d distinct=%d",
                         players::sQuery.generation, players::StatusName(players::Status(p1, 0)),
-                        port, players::StatusName(players::Status(p1, 1)),
-                        players::ControllerPort(1));
+                        port, static_cast<int>(connected(port)),
+                        players::StatusName(players::Status(p1, 1)), p2Port,
+                        static_cast<int>(p2Port >= 0 && connected(p2Port)),
+                        static_cast<int>(p2Port >= 0 && port != p2Port));
             auto appear = OcoopFn<void (*)(void*)>(PatchOffsets::LayoutActorAppear);
             appear(sHud);
             sMessage = "UP NEXT, A ARM";
@@ -4698,6 +4713,13 @@ HOOK_DEFINE_TRAMPOLINE(Patch0017DokanReceiveMsg) {
         if (snapshot.generation != players::sQuery.generation) {
             players::TraceEvent(snapshot, (ret & 1) != 0);
             return ret;
+        }
+        if (idx <= 0 && IsPtr8((uintptr_t)msg) &&
+            ocoop::config::Get().debugMenuEnabled) {
+            auto bindStart = OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindStart);
+            auto bindInit = OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindInit);
+            if (bindStart(msg) || bindInit(msg))
+                players::TraceEvent(snapshot, (ret & 1) != 0);
         }
         if (idx > 0) {
             /* Discriminator log v2 (2026-07-15): classify the msg so a rejected

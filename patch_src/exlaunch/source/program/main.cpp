@@ -1018,9 +1018,14 @@ static void TraceEvent(const EventFrame& event, bool accepted) {
 static void* ActorAt(const void* anchor, int slot, const void** holder = nullptr) {
     if (holder) *holder = nullptr;
     if (!IsPtr8((uintptr_t)anchor) || !ValidSlot(slot)) return nullptr;
+    const unsigned generation = sQuery.generation;
     const QueryScope raw(sQuery, {nullptr, kUnknown, true, holder});
     auto lookup = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
     void* actor = lookup(anchor, slot);
+    if (generation != sQuery.generation) {
+        if (holder) *holder = nullptr;
+        return nullptr;
+    }
     return IsPtr8((uintptr_t)actor) ? actor : nullptr;
 }
 static void* ActorFromHolder(const void* holder, int slot) {
@@ -1028,10 +1033,11 @@ static void* ActorFromHolder(const void* holder, int slot) {
     // PATCH-0015 established the registered count at PlayerHolder+0x0c.
     const int count = *(const int*)((uintptr_t)holder + 0x0c);
     if (count < 0 || count > kSlotCount || slot >= count) return nullptr;
+    const unsigned generation = sQuery.generation;
     const QueryScope raw(sQuery, {nullptr, kUnknown, true, nullptr});
     auto lookup = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActorFromHolder);
     void* actor = lookup(holder, slot);
-    return IsPtr8((uintptr_t)actor) ? actor : nullptr;
+    return generation == sQuery.generation && IsPtr8((uintptr_t)actor) ? actor : nullptr;
 }
 static int SlotOf(const void* anchor, const void* actor, int count = 2) {
     if (!IsPtr8((uintptr_t)actor)) return kUnknown;
@@ -1622,6 +1628,7 @@ static void* sOwner = nullptr;
 static bool sHiddenBySceneEnd = false;
 static int sCountUpPlayer = -1;
 static unsigned sCountUpDepth = 0;
+static unsigned sCountUpGeneration = 0;
 static unsigned sSharedPollDivider = 0;
 static int sLastSharedCoin = -1;
 static int sLastPurple = -1;
@@ -2751,8 +2758,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0019DirectCoin2D) {
  * CountUpFive credits five without parsing nerve pointers. */
 HOOK_DEFINE_TRAMPOLINE(Patch0019CoinCountUpScope) {
     static void Callback(void* coin) {
+        const unsigned generation = players::sQuery.generation;
+        const unsigned previousGeneration = coinrace::sCountUpGeneration;
         const int previousPlayer = coinrace::sCountUpPlayer;
-        const unsigned previousDepth = coinrace::sCountUpDepth;
+        const unsigned previousDepth = previousGeneration == generation ? coinrace::sCountUpDepth : 0;
+        coinrace::sCountUpGeneration = generation;
 #if PATCH_0022_ENABLED
         coinrace::sCountUpPlayer = coinrace::ResolveCountUpPlayer(coin);
 #else
@@ -2763,15 +2773,19 @@ HOOK_DEFINE_TRAMPOLINE(Patch0019CoinCountUpScope) {
 #endif
         coinrace::sCountUpDepth = previousDepth + 1;
         Orig(coin);
-        coinrace::sCountUpDepth = previousDepth;
-        coinrace::sCountUpPlayer = previousPlayer;
+        if (generation == players::sQuery.generation) {
+            coinrace::sCountUpGeneration = previousGeneration;
+            coinrace::sCountUpDepth = previousDepth;
+            coinrace::sCountUpPlayer = previousPlayer;
+        }
     }
 };
 
 HOOK_DEFINE_INLINE(Patch0019ScopedAddCoin) {
     static void Callback(exl::hook::InlineCtx* ctx) {
         const int amount = (int)ctx->W[1];
-        if (coinrace::sCountUpDepth > 0 && coinrace::sCountUpPlayer >= 0) {
+        if (coinrace::sCountUpGeneration == players::sQuery.generation &&
+            coinrace::sCountUpDepth > 0 && coinrace::sCountUpPlayer >= 0) {
             coinrace::Credit(coinrace::sCountUpPlayer, amount, "countup3d");
 #if PATCH_0022_ENABLED
             coinrace::ConsumeRepeatMoonCoins(coinrace::sCountUpPlayer, amount);
@@ -4024,8 +4038,6 @@ HOOK_DEFINE_INLINE(Patch0001SpawnP2) {
 #endif
         patch0001::sCaptureValid = false;  // one spawn per capture
 
-        auto getPlayerControllerPort =
-            patch0001::fn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort);
         auto isPadConnected =
             patch0001::fn<bool (*)(int)>(PatchOffsets::AlIsPadConnected);
         auto getDisplayName =
@@ -4038,7 +4050,7 @@ HOOK_DEFINE_INLINE(Patch0001SpawnP2) {
             patch0001::fn<void (*)(void*, void*)>(PatchOffsets::AlPlayerFunctionRegisterPlayer);
 
         int p1port = *(int*)(patch0001::sPiiCopy + 0x10);
-        int p2port = getPlayerControllerPort(1);
+        int p2port = players::ControllerPort(1);
         if (p2port < 0) {
             Logging.Log("[OCoop] PATCH-0001 B: no second Npad (p2port=%d) — "
                         "configure two controllers; skip", p2port);
@@ -5754,16 +5766,17 @@ HOOK_DEFINE_TRAMPOLINE(PlayerLastHeart) {
 #if OCOOP_GAME == 130
 namespace heartpickup {
 // The receiving item owns the scope. Nested collisions restore their caller.
-static const void* sP2Item = nullptr;
-static bool sP2AssistUpdate = false;
+static players::GenerationValue<const void*> sP2Item;
+static players::GenerationValue<bool> sP2AssistUpdate;
+static const void* ActiveItem() { return sP2Item.Get(players::sQuery.generation); }
+static bool ActiveAssist() { return sP2AssistUpdate.Get(players::sQuery.generation); }
 
 HOOK_DEFINE_TRAMPOLINE(AssistRecovery) {
     static void Callback(void* keeper, bool canRecover) {
-        const bool previous = sP2AssistUpdate;
-        sP2AssistUpdate = patch0009::sP2HealthValid &&
+        const bool p2 = IsPtr8((uintptr_t)keeper) && patch0009::sP2HealthValid &&
             patch0009::IsP2(*static_cast<void**>(keeper));
+        const players::GenerationScope<bool> scope(sP2AssistUpdate, players::sQuery.generation, p2);
         Orig(keeper, canRecover);
-        sP2AssistUpdate = previous;
     }
 };
 
@@ -5776,7 +5789,7 @@ struct Receive : exl::hook::impl::TrampolineHook<Receive<Address>> {
         const bool p2 = FromP2(item, other);
         if (p2 && patch0009::sP2Terminal)
             return false;
-        ocoop::health::PickupScope scope(sP2Item, p2 ? item : nullptr);
+        const players::GenerationScope<const void*> scope(sP2Item, players::sQuery.generation, p2 ? item : nullptr);
         return Receive::Orig(item, msg, other, self);
     }
 };
@@ -5787,9 +5800,9 @@ static uintptr_t Offset(void* address) {
 HOOK_DEFINE_TRAMPOLINE(IsFull) {
     static bool Callback(uintptr_t holder) {
         const auto caller = Offset(__builtin_return_address(0));
-        if (sP2AssistUpdate && caller == PatchOffsets::AssistFullReturn)
+        if (ActiveAssist() && caller == PatchOffsets::AssistFullReturn)
             return patch0009::sP2Health >= patch0009::sP2MaxHealth;
-        if (sP2Item && (caller == PatchOffsets::HeartFullReturn ||
+        if (ActiveItem() && (caller == PatchOffsets::HeartFullReturn ||
                         caller == PatchOffsets::Heart2DFullReturn))
             return patch0009::sP2Health >= patch0009::sP2MaxHealth;
         return Orig(holder);
@@ -5798,7 +5811,7 @@ HOOK_DEFINE_TRAMPOLINE(IsFull) {
 HOOK_DEFINE_TRAMPOLINE(IsFullWithLifeUp) {
     static bool Callback(uintptr_t holder) {
         const auto caller = Offset(__builtin_return_address(0));
-        if (sP2Item && (caller == PatchOffsets::LifeUpFullReturn ||
+        if (ActiveItem() && (caller == PatchOffsets::LifeUpFullReturn ||
                         caller == PatchOffsets::LifeUp2DFullReturn))
             return patch0009::sP2Health >= patch0009::sP2NormalMax + ocoop::health::BonusHearts;
         return Orig(holder);
@@ -5807,13 +5820,13 @@ HOOK_DEFINE_TRAMPOLINE(IsFullWithLifeUp) {
 HOOK_DEFINE_TRAMPOLINE(LifeUpRoute) {
     static int Callback(uintptr_t holder) {
         const auto caller = Offset(__builtin_return_address(0));
-        if (sP2AssistUpdate && (caller == PatchOffsets::AssistReadReturn ||
+        if (ActiveAssist() && (caller == PatchOffsets::AssistReadReturn ||
             caller == PatchOffsets::AssistChangedReturn || caller == PatchOffsets::AssistHealedReturn))
             return patch0009::sP2Health;
         // These two results are used only to choose the immediate award or
         // the deferred single-player cutscene. The immediate path preserves
         // the original item effects and still has the collecting sensor.
-        if (sP2Item && (caller == PatchOffsets::LifeUpRouteReturn ||
+        if (ActiveItem() && (caller == PatchOffsets::LifeUpRouteReturn ||
                         caller == PatchOffsets::LifeUp2DRouteReturn))
             return patch0009::sP2NormalMax + ocoop::health::BonusHearts + 1;
         return Orig(holder);
@@ -5821,7 +5834,7 @@ HOOK_DEFINE_TRAMPOLINE(LifeUpRoute) {
 };
 HOOK_DEFINE_TRAMPOLINE(RecoverOne) {
     static void Callback(const void* actor) {
-        if (actor && (actor == sP2Item || (patch0009::sP2HealthValid &&
+        if (actor && (actor == ActiveItem() || (patch0009::sP2HealthValid &&
                                           patch0009::IsP2((void*)actor)))) {
             if (!patch0009::sP2Terminal) {
                 patch0009::sP2Health = ocoop::health::AfterHeart(
@@ -5840,7 +5853,7 @@ HOOK_DEFINE_TRAMPOLINE(RecoverOne) {
 HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
     static void Callback(const void* actor) {
 #if OCOOP_GAME == 130
-        if (actor && (actor == heartpickup::sP2Item ||
+        if (actor && (actor == heartpickup::ActiveItem() ||
                       (patch0009::sP2HealthValid && patch0009::IsP2((void*)actor)))) {
             patch0009::GrantP2LifeUp();
             return;
@@ -6013,7 +6026,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0039RejectOccupiedKillerCapture) {
  * (values only, no cached pointers) and is re-assigned on every
  * startDemoPuppetable call, so a stale flag self-heals at the next demo. */
 namespace patch0012 {
-static bool sShielded[4] = {false, false, false, false};
+static players::GenerationValue<bool> sShielded[4]{};
 
 static int HolderIdxOf(uintptr_t player) {
     return players::SlotOf((const void*)player, (const void*)player, 4);
@@ -6049,7 +6062,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
                         }
                     }
                 }
-                patch0012::sShielded[idx] = shield;
+                patch0012::sShielded[idx] = {shield, players::sQuery.generation};
             }
         }
         Orig(self);
@@ -6061,14 +6074,16 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldEnd) {
         /* Orig first: with +0x5a still 1 it early-returns and KEEPS the hack
          * state. Then drop our injected flag so exeHackDemoPuppetable's next
          * tick returns the player to the plain Hack nerve natively. */
+        const unsigned generation = players::sQuery.generation;
         Orig(self);
+        if (generation != players::sQuery.generation) return;
         uintptr_t player = (uintptr_t)self;
         if (!IsPtr8(player))
             return;
         int idx = patch0012::HolderIdxOf(player);
-        if (idx < 0 || !patch0012::sShielded[idx])
+        if (idx < 0 || !patch0012::sShielded[idx].Get(generation))
             return;
-        patch0012::sShielded[idx] = false;
+        patch0012::sShielded[idx] = {false, generation};
         uintptr_t keeper = *(uintptr_t*)(player + 0x208);
         if (IsPtr8(keeper))
             *(unsigned char*)(keeper + 0x5a) = 0;
@@ -6148,10 +6163,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0048P2MapOpenTrigger) {
         if (Orig(sceneObjHolder))
             return true;
 
-        auto getPlayerPort =
-            OcoopFn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort);
-        const int p1Port = getPlayerPort(0);
-        const int p2Port = getPlayerPort(1);
+        const int p1Port = players::ControllerPort(0);
+        const int p2Port = players::ControllerPort(1);
         if (p1Port < 0 || p2Port < 0)
             return false;
 

@@ -6536,8 +6536,8 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
         bool accepted = false;
 #if OCOOP_GAME == 130
         const auto caller = wardrobe_trace::Caller(lr);
-        if (ocoop::config::Get().wardrobeInputExperiment &&
-            patch0052::IsTwoPlayer() && caller == 0x4ffa30 &&
+        if (ocoop::wardrobe::AllowOpenExperiment(ocoop::config::Get().wardrobeInputExperiment,
+                                                  patch0052::IsTwoPlayer(), caller) &&
             IsPtr8((uintptr_t)sceneObjHolder)) {
             const int p1 = players::ControllerPort(0), p2 = players::ControllerPort(1);
             auto connected = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected);

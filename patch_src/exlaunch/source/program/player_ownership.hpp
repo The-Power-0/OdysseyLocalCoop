@@ -25,13 +25,32 @@ struct QueryFrame {
     int slot = kUnknown;
     bool bypass = false;
     const void** observedHolder = nullptr;
+    unsigned generation = 0;
 };
+
+// A scene boundary invalidates even an outer scope still on the call stack.
+inline void Invalidate(QueryFrame& current) {
+    const unsigned next = current.generation + 1;
+    current = {};
+    current.generation = next;
+}
+
+enum class Availability { Missing, Uninitialized, Active, Down };
+constexpr Availability Classify(bool registered, bool initialized, bool down) {
+    return !registered ? Availability::Missing : down ? Availability::Down :
+        !initialized ? Availability::Uninitialized : Availability::Active;
+}
 
 class QueryScope {
 public:
     QueryScope(QueryFrame& current, QueryFrame next)
-        : current_(current), previous_(current) { current_ = next; }
-    ~QueryScope() { current_ = previous_; }
+        : current_(current), previous_(current) {
+        next.generation = current.generation;
+        current_ = next;
+    }
+    ~QueryScope() {
+        if (current_.generation == previous_.generation) current_ = previous_;
+    }
     QueryScope(const QueryScope&) = delete;
     QueryScope& operator=(const QueryScope&) = delete;
 private:

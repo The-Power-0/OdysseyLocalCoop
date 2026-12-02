@@ -130,5 +130,31 @@ int main() {
     }
     assert(active.kind == EventKind::None);
     assert(active.generation == current.generation);
+    // Scene-local callbacks (health pickups, assist recovery, demo shields).
+    GenerationValue<const void*> item;
+    GenerationValue<bool> assist;
+    {
+        GenerationScope<const void*> pickup(item, current.generation, &p2);
+        assert(item.Get(current.generation) == &p2);
+        {
+            GenerationScope<const void*> nested(item, current.generation, nullptr);
+            assert(item.Get(current.generation) == nullptr);
+        }
+        assert(item.Get(current.generation) == &p2);
+        {
+            GenerationScope<bool> recovery(assist, current.generation, true);
+            assert(assist.Get(current.generation));
+            Invalidate(current);
+            assert(!assist.Get(current.generation));
+            assert(item.Get(current.generation) == nullptr);
+            {
+                GenerationScope<const void*> next(item, current.generation, &p1);
+                assert(item.Get(current.generation) == &p1);
+            }
+            assert(item.Get(current.generation) == nullptr);
+        }
+    }
+    assert(item.Get(current.generation) == nullptr);
+    assert(!assist.Get(current.generation));
     return 0;
 }

@@ -3,6 +3,16 @@
 #include <cassert>
 using namespace ocoop::health;
 int main() {
+    for (int target : {0, 1}) {
+        int hp[] = {1, 6};
+        assert(IsLastHeart(hp[target]) == (target == 0));
+        hp[target] = AfterHit(hp[target]);
+        assert(IsDown(hp[0], false) == (target == 0));
+        assert(!IsDown(hp[1], false));
+        assert(hp[1] == (target == 1 ? 5 : 6));
+        assert(hp[0] == (target == 0 ? 0 : 1));
+    }
+    assert(IsDown(6, true));
     int itemA = 1, itemB = 2;
     const void* active = nullptr;
     {

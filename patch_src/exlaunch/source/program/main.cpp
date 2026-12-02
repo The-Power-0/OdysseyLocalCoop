@@ -211,6 +211,10 @@ namespace PatchOffsets {
     constexpr ptrdiff_t AlGetTrans = 0x8ee66c;                        // al::getTrans(const al::LiveActor*) -> const sead::Vector3f& (returns &vec3 in x0)
     constexpr ptrdiff_t AlGetGravity = 0x8ee64c;                      // al::getGravity(const al::LiveActor*) -> const sead::Vector3f&
     constexpr ptrdiff_t AlGetVelocity = 0x8e2a34;                     // al::getVelocity(const al::LiveActor*) -> const sead::Vector3f&; file_list.yml Matching
+    constexpr ptrdiff_t PlayerJudgeDead = 0x458e14;
+    constexpr ptrdiff_t PlayerJudgeDrawForward = 0x459418;
+    constexpr ptrdiff_t ActorIsDead = 0x8d9980;
+    constexpr ptrdiff_t DeathTypeDrawForward = 0x458ee8;
     constexpr ptrdiff_t PlayerFunctionIsPlayerHitPointOne = 0x447bdc; // PlayerFunction::isPlayerHitPointOne(const al::LiveActor*) - file_list.yml + Ghidra caller analysis 20260719
     constexpr ptrdiff_t CameraPoserFollowLimitCalcDistanceRaw = 0x0c8b9c; // CameraPoserFollowLimit::calcDistanceRaw() const; Ghidra 20260709-215339, direct distance producer
     constexpr ptrdiff_t CameraPoserFollowLimitCalcCameraPose = 0x0caa60; // CameraPoserFollowLimit::calcCameraPose(sead::LookAtCamera*) const; Ghidra 20260709-224232, final LookAtCamera output consumer
@@ -5595,10 +5599,32 @@ HOOK_DEFINE_REPLACE(Patch0015TeamMissGate) {
 #endif
 
 #if PATCH_0009_ENABLED
+// These native judges consult the save-file life counter before the
+// actor-specific death animation. Preserve each judge's second condition.
+HOOK_DEFINE_TRAMPOLINE(PlayerDeadJudge) {
+    static bool Callback(const void* judge) {
+        void* actor = static_cast<void* const*>(judge)[1];
+        if (!patch0009::sP2HealthValid || !patch0009::IsP2(actor))
+            return Orig(judge);
+        auto actorDead = OcoopFn<bool (*)(const void*)>(PatchOffsets::ActorIsDead);
+        return ocoop::health::IsDown(patch0009::sP2Health, patch0009::sP2Terminal)
+            || actorDead(actor);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(PlayerDeathDrawJudge) {
+    static bool Callback(const void* judge) {
+        auto fields = static_cast<void* const*>(judge);
+        if (!patch0009::sP2HealthValid || !patch0009::IsP2(fields[1]))
+            return Orig(judge);
+        auto draw = OcoopFn<bool (*)(const void*)>(PatchOffsets::DeathTypeDrawForward);
+        return ocoop::health::IsDown(patch0009::sP2Health, patch0009::sP2Terminal)
+            && draw(fields[2]);
+    }
+};
 HOOK_DEFINE_TRAMPOLINE(PlayerLastHeart) {
     static bool Callback(const void* actor) {
         if (patch0009::sP2HealthValid && patch0009::IsP2((void*)actor))
-            return patch0009::sP2Health == 1;
+            return ocoop::health::IsLastHeart(patch0009::sP2Health);
         return Orig(actor);
     }
 };
@@ -6819,6 +6845,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     Logging.Log("[OCoop] PATCH-0027 armed (Grand Shine type 2 credits three private moons; repeat selector preserved)");
 #endif
 #if PATCH_0009_ENABLED
+    PlayerDeadJudge::InstallAtOffset(PatchOffsets::PlayerJudgeDead);
+    PlayerDeathDrawJudge::InstallAtOffset(PatchOffsets::PlayerJudgeDrawForward);
     PlayerLastHeart::InstallAtOffset(PatchOffsets::PlayerFunctionIsPlayerHitPointOne);
 #if OCOOP_GAME == 130
     using namespace heartpickup;

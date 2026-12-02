@@ -116,6 +116,10 @@ namespace PatchOffsets {
     constexpr ptrdiff_t AlGetTrans = 0x66d810; // 1.0.0 0x8ee66c — anchor match
     constexpr ptrdiff_t AlGetGravity = 0x66d7f0; // 1.0.0 0x8ee64c — exact match
     constexpr ptrdiff_t AlGetVelocity = 0x6652c0; // 1.0.0 0x8e2a34 — exact match
+    constexpr ptrdiff_t PlayerJudgeDead = 0x3fc100;
+    constexpr ptrdiff_t PlayerJudgeDrawForward = 0x3fc760;
+    constexpr ptrdiff_t ActorIsDead = 0x65d5b0;
+    constexpr ptrdiff_t DeathTypeDrawForward = 0x3fc1a0;
     constexpr ptrdiff_t PlayerFunctionIsPlayerHitPointOne = 0x3ea320; // 1.0.0 0x447bdc — exact match
     constexpr ptrdiff_t CameraPoserFollowLimitCalcDistanceRaw = 0xbb570; // 1.0.0 0xc8b9c — anchor match
     constexpr ptrdiff_t CameraPoserFollowLimitCalcCameraPose = 0xbd450; // 1.0.0 0xcaa60 — anchor match

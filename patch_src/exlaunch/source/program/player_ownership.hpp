@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace ocoop::ownership {
 
@@ -89,6 +90,16 @@ private:
     EventFrame previous_;
     unsigned entered_;
 };
+
+// Only known stack-frame entry shapes are candidates for the experimental
+// door adapter. This is a guard, not proof of the entire function's ABI.
+constexpr bool CandidateDoorEntry(std::uint32_t instruction) {
+    return (instruction & 0xffc003e0u) == 0xa98003e0u ||
+           (instruction & 0xff8003ffu) == 0xd10003ffu;
+}
+constexpr bool RouteDoor(bool enabled, bool bind, Owner owner) {
+    return enabled && bind && owner.source == Source::Actor && owner.slot == 1;
+}
 
 struct QueryFrame {
     const void* holder = nullptr;

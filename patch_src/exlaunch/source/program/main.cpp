@@ -6,6 +6,7 @@
 #include "program/coop_guide.hpp"
 #include "program/p0_test_lab.hpp"
 #include "program/player_health.hpp"
+#include "program/player_ownership.hpp"
 #include "program/recovery_policy.hpp"
 #include "program/diagnostics.hpp"
 #include "program/diagnostics_profile.hpp"
@@ -992,6 +993,47 @@ static T OcoopFn(ptrdiff_t nso) {
     return reinterpret_cast<T>(exl::util::modules::GetTargetOffset(nso));
 }
 
+// Borrow native scene identities on demand: no actor/holder cache survives
+// an event, stage teardown or controller reconnect. Game update thread only.
+namespace players {
+using namespace ocoop::ownership;
+static QueryFrame sQuery;
+static void* ActorAt(const void* anchor, int slot, const void** holder = nullptr) {
+    if (holder) *holder = nullptr;
+    if (!IsPtr8((uintptr_t)anchor) || !ValidSlot(slot)) return nullptr;
+    const QueryScope raw(sQuery, {nullptr, kUnknown, true, holder});
+    auto lookup = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
+    void* actor = lookup(anchor, slot);
+    return IsPtr8((uintptr_t)actor) ? actor : nullptr;
+}
+static int SlotOf(const void* anchor, const void* actor, int count = 2) {
+    if (!IsPtr8((uintptr_t)actor)) return kUnknown;
+    return ResolveSlot(actor, count, [anchor](int slot) { return ActorAt(anchor, slot); });
+}
+static int SenderSlot(const void* anchor, const void* sensor, int count = 2,
+                      bool requirePlayerSensor = false) {
+    if (!IsPtr8((uintptr_t)anchor) || !IsPtr8((uintptr_t)sensor)) return kUnknown;
+    if (requirePlayerSensor &&
+        !OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsSensorPlayer)(sensor))
+        return kUnknown;
+    auto host = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost)(sensor);
+    return SlotOf(anchor, host, count);
+}
+static int ControllerPort(int slot) {
+    if (!ValidSlot(slot)) return -1;
+    return OcoopFn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort)(slot);
+}
+static QueryFrame FrameFor(const void* anchor, int slot) {
+    const void* holder = nullptr;
+    if (slot > 0 && ValidSlot(slot) && ActorAt(anchor, slot)) {
+        // Observe the native holder through the existing lookup trampoline.
+        if (ActorAt(anchor, 0, &holder) && IsPtr8((uintptr_t)holder))
+            return {holder, slot, false, nullptr};
+    }
+    return {};
+}
+} // namespace players
+
 #if PATCH_0046_ENABLED
 namespace cliffcamera {
 /* PlayerActorHakoniwa::getPlayerCollision proves actor+0x170 is the concrete
@@ -1899,20 +1941,8 @@ static void TickDemoRestore(void* anyPlayer) {
 }
 
 static int ResolvePlayerIndex(const void* anchor, const void* sensor) {
-    if (!IsPtr8((uintptr_t)anchor) || !IsPtr8((uintptr_t)sensor))
-        return -1;
-    auto getSensorHost = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-    void* host = getSensorHost(sensor);
-    if (!IsPtr8((uintptr_t)host))
-        return -1;
-    auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
-    for (int i = 0; i < 2; i++) {
-        if (getPlayerActor(anchor, i) == host)
-            return i;
-    }
-    return -1;
+    return players::SenderSlot(anchor, sensor);
 }
-
 static bool IsVec3Ptr(uintptr_t p) {
     return p > 0x10000 && p < 0x8000000000UL && (p & 3) == 0;
 }
@@ -3132,15 +3162,13 @@ namespace patch0009 {
     static bool IsP2(void* actor) {
         if (!IsPtr8((uintptr_t)actor))
             return false;
-        auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
-        return getPlayerActor(actor, 1) == actor;
+        return players::ActorAt(actor, 1) == actor;
     }
 
     static bool IsP1(void* actor) {
         if (!IsPtr8((uintptr_t)actor))
             return false;
-        auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
-        return getPlayerActor(actor, 0) == actor;
+        return players::ActorAt(actor, 0) == actor;
     }
 
     static bool IsTerminalPartner(void* actor) {
@@ -3612,10 +3640,8 @@ static bool InterceptMapOpen() {
 }
 static bool ResolvePlayers(void* self, void** p1, void** p2) {
     if (!IsPtr8((uintptr_t)self)) return false;
-    auto getPlayer = OcoopFn<void* (*)(const void*, int)>(
-        PatchOffsets::AlGetPlayerActor);
-    *p1 = getPlayer(self, 0);
-    *p2 = getPlayer(self, 1);
+    *p1 = players::ActorAt(self, 0);
+    *p2 = players::ActorAt(self, 1);
     return IsPtr8((uintptr_t)*p1) && IsPtr8((uintptr_t)*p2) && *p1 == self;
 }
 static bool SafeToMove(void* p1, void* p2) {
@@ -4335,19 +4361,15 @@ HOOK_DEFINE_TRAMPOLINE(Patch0016ForceLandIn2D) {
  * update thread; the save/restore keeps nesting safe. v2 replaces the six
  * mov-w1 inline hooks, which exlaunch's execute-original-after-callback order
  * made no-ops (see PatchOffsets comment). */
-namespace patch0017 {
-static int sQueryIdx = -1;
-}
-
 HOOK_DEFINE_TRAMPOLINE(Patch0017TryGetPlayerRedirect) {
     static void* Callback(const void* holder, int idx) {
+        const int selected = players::Select(players::sQuery, holder, idx);
+        if (players::sQuery.bypass) return Orig(holder, idx);
 #if OCOOP_GAME == 130
         if (idx == 0 && holder && holder == pylon::sRiderLookupHolder)
             return Orig(holder, 1);
 #endif
-        if (idx == 0 && patch0017::sQueryIdx > 0)
-            idx = patch0017::sQueryIdx;
-        return Orig(holder, idx);
+        return Orig(holder, selected);
     }
 };
 
@@ -4487,31 +4509,12 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonExit) {
 #if PATCH_0047_ENABLED
 HOOK_DEFINE_TRAMPOLINE(Patch0047PictureReceiveMsg) {
     static unsigned long Callback(void* self, void* msg, void* other, void* target) {
-        int idx = -1;
-        if (IsPtr8((uintptr_t)self) && IsPtr8((uintptr_t)other)) {
-            auto isSensorPlayer =
-                OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsSensorPlayer);
-            if (isSensorPlayer(other)) {
-                auto getSensorHost =
-                    OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-                void* host = getSensorHost(other);
-                if (IsPtr8((uintptr_t)host)) {
-                    auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(
-                        PatchOffsets::AlGetPlayerActor);
-                    for (int i = 0; i < 4; i++) {
-                        if (getPlayerActor(self, i) == host) {
-                            idx = i;
-                            break;
-                        }
-                    }
-                }
-            }
+        const int idx = players::SenderSlot(self, other, 4, true);
+        unsigned long ret;
+        {
+            const players::QueryScope scope(players::sQuery, players::FrameFor(self, idx));
+            ret = Orig(self, msg, other, target);
         }
-
-        const int prev = patch0017::sQueryIdx;
-        patch0017::sQueryIdx = idx;
-        const unsigned long ret = Orig(self, msg, other, target);
-        patch0017::sQueryIdx = prev;
 
         // P0 #3: do not hide unrecognized painting senders. An idx=-1
         // bind is exactly the missing-ownership evidence we need for Lake.
@@ -4540,32 +4543,12 @@ HOOK_DEFINE_TRAMPOLINE(Patch0047PictureReceiveMsg) {
 
 HOOK_DEFINE_TRAMPOLINE(Patch0017DokanReceiveMsg) {
     static unsigned long Callback(void* self, void* msg, void* other, void* target) {
-        int idx = -1;
-        if (IsPtr8((uintptr_t)self) && IsPtr8((uintptr_t)other)) {
-            auto isSensorPlayer =
-                OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsSensorPlayer);
-            if (isSensorPlayer(other)) {
-                auto getSensorHost =
-                    OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-                uintptr_t host = (uintptr_t)getSensorHost(other);
-                if (IsPtr8(host)) {
-                    /* Holder scan, PATCH-0012 HolderIdxOf shape: index 0 keeps
-                     * native behavior, so only 1..3 matter. */
-                    auto getPlayerActor =
-                        OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
-                    for (int i = 1; i < 4; i++) {
-                        if ((uintptr_t)getPlayerActor(self, i) == host) {
-                            idx = i;
-                            break;
-                        }
-                    }
-                }
-            }
+        const int idx = players::SenderSlot(self, other, 4, true);
+        unsigned long ret;
+        {
+            const players::QueryScope scope(players::sQuery, players::FrameFor(self, idx));
+            ret = Orig(self, msg, other, target);
         }
-        int prev = patch0017::sQueryIdx;
-        patch0017::sQueryIdx = idx;
-        unsigned long ret = Orig(self, msg, other, target);
-        patch0017::sQueryIdx = prev;
         if (idx > 0) {
             /* Discriminator log v2 (2026-07-15): classify the msg so a rejected
              * run separates "BindStart never arrives for P2" (sender-side gate)
@@ -5648,9 +5631,8 @@ HOOK_DEFINE_TRAMPOLINE(AssistRecovery) {
 static bool FromP2(const void* item, const void* sensor) {
     if (!patch0009::sP2HealthValid || !IsPtr8((uintptr_t)sensor))
         return false;
-    auto getPlayer = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
     auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-    uintptr_t p2 = (uintptr_t)getPlayer(item, 1);
+    uintptr_t p2 = (uintptr_t)players::ActorAt(item, 1);
     uintptr_t host = (uintptr_t)hostOf(sensor);
     if (!IsPtr8(p2) || !IsPtr8(host))
         return false;
@@ -5909,12 +5891,7 @@ namespace patch0012 {
 static bool sShielded[4] = {false, false, false, false};
 
 static int HolderIdxOf(uintptr_t player) {
-    auto getPlayerActor = OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlGetPlayerActor);
-    for (int i = 0; i < 4; i++) {
-        if ((uintptr_t)getPlayerActor((const void*)player, i) == player)
-            return i;
-    }
-    return -1;
+    return players::SlotOf((const void*)player, (const void*)player, 4);
 }
 }  // namespace patch0012
 
@@ -6106,8 +6083,7 @@ static bool IsStickNeutral(const Vec2f& v) {
  * behind the dual-port branch have no bounds check, so both ports must resolve
  * before the native branch may run. Re-resolved every call: ports are dynamic. */
 static bool AreBothPortsPresent() {
-    auto getPlayerPort = OcoopFn<int (*)(int)>(PatchOffsets::AlGetPlayerControllerPort);
-    return getPlayerPort(0) >= 0 && getPlayerPort(1) >= 0;
+    return players::ControllerPort(0) >= 0 && players::ControllerPort(1) >= 0;
 }
 
 /* The SeparatePlay byte, reached exactly the way the rs:: helpers reach it. */
@@ -6252,17 +6228,9 @@ static int NearerPlayerIndex(const void* npc, float* outD1, float* outD2) {
     if (!IsPtr8((uintptr_t)npc))
         return -1;
 
-    auto tryGetPlayerActor =
-        OcoopFn<void* (*)(const void*, int)>(PatchOffsets::AlTryGetPlayerActor);
     auto getTrans = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans);
-
-    /* Resolve the players with the redirect neutralised, so an outer scope (a
-     * PATCH-0017 receiveMsg, say) cannot bend our own index-0 lookup. */
-    const int saved = patch0017::sQueryIdx;
-    patch0017::sQueryIdx = -1;
-    void* p1 = tryGetPlayerActor(npc, 0);
-    void* p2 = tryGetPlayerActor(npc, 1);
-    patch0017::sQueryIdx = saved;
+    void* p1 = players::ActorAt(npc, 0);
+    void* p2 = players::ActorAt(npc, 1);
 
     if (!IsPtr8((uintptr_t)p1) || !IsPtr8((uintptr_t)p2))
         return -1;  /* solo play, or P2 not spawned yet */
@@ -6291,22 +6259,17 @@ HOOK_DEFINE_TRAMPOLINE(Patch0050BalloonWait) {
         int idx = -1;
         float d1 = 0.0f;
         float d2 = 0.0f;
+        const void* npc = nullptr;
         if (IsPtr8((uintptr_t)self)) {
-            uintptr_t npc =
-                *(uintptr_t*)((uintptr_t)self + PatchOffsets::EventFlowNodeActorField);
-            if (IsPtr8(npc))
-                idx = patch0050::NearerPlayerIndex((const void*)npc, &d1, &d2);
+            npc = *(const void**)((uintptr_t)self + PatchOffsets::EventFlowNodeActorField);
+            if (IsPtr8((uintptr_t)npc))
+                idx = patch0050::NearerPlayerIndex(npc, &d1, &d2);
         }
-
-        if (idx <= 0) {
+        {
+            const players::QueryScope scope(players::sQuery, players::FrameFor(npc, idx));
             Orig(self);
-            return;
         }
-
-        const int prev = patch0017::sQueryIdx;
-        patch0017::sQueryIdx = idx;
-        Orig(self);
-        patch0017::sQueryIdx = prev;
+        if (idx <= 0) return;
 
         if (patch0050::sLoggedPick < 20) {
             ++patch0050::sLoggedPick;

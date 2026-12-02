@@ -89,5 +89,11 @@ int main() {
     assert(decideBudget.Allow(0x5678));
     stickBudget.Reset();
     assert(stickBudget.Allow(0x5678));
+    assert(AllowOpenExperiment(true, true, 0x4ffa30));
+    assert(!AllowOpenExperiment(false, true, 0x4ffa30));
+    assert(!AllowOpenExperiment(true, false, 0x4ffa30));
+    assert(!AllowOpenExperiment(true, true, 0x482718));
+    assert(!AllowOpenExperiment(true, true, 0x1cb26c));
+    assert(!AllowOpenExperiment(true, true, 0));
     return 0;
 }

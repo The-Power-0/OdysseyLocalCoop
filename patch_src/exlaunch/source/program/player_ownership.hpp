@@ -105,6 +105,35 @@ inline void Invalidate(QueryFrame& current) {
     current.generation = next;
 }
 
+// Scene-local values used by synchronous native callbacks. They become
+// inaccessible immediately after a generation change, even before unwinding.
+template<class T>
+struct GenerationValue {
+    T value{};
+    unsigned generation = 0;
+    T Get(unsigned currentGeneration) const {
+        return generation == currentGeneration ? value : T{};
+    }
+};
+template<class T>
+class GenerationScope {
+public:
+    GenerationScope(GenerationValue<T>& current, const unsigned& generation, T value)
+        : current_(current), generation_(generation), previous_(current), entered_(generation) {
+        current_ = {value, generation};
+    }
+    ~GenerationScope() {
+        if (generation_ == entered_) current_ = previous_;
+    }
+    GenerationScope(const GenerationScope&) = delete;
+    GenerationScope& operator=(const GenerationScope&) = delete;
+private:
+    GenerationValue<T>& current_;
+    const unsigned& generation_;
+    GenerationValue<T> previous_;
+    unsigned entered_;
+};
+
 enum class Availability { Missing, Uninitialized, Active, Down };
 constexpr Availability Classify(bool registered, bool initialized, bool down) {
     return !registered ? Availability::Missing : down ? Availability::Down :

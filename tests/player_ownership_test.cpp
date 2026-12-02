@@ -83,5 +83,24 @@ int main() {
     assert(Classify(true, true, false) == Availability::Active);
     assert(Classify(true, true, true) == Availability::Down);
     assert(Classify(true, false, true) == Availability::Down);
+    // Health pickup ownership: direct actors, caps and active captures.
+    int cap1 = 10, cap2 = 11, capture1 = 12, capture2 = 13;
+    ActorIdentity ids[2] = {{&p1, &cap1, &capture1}, {&p2, &cap2, &capture2}};
+    auto identities = [&](int i) { return ids[i]; };
+    assert(ResolveRelated(&p1, 2, identities).slot == 0);
+    assert(ResolveRelated(&p2, 2, identities).source == Source::Actor);
+    assert(ResolveRelated(&cap1, 2, identities).slot == 0);
+    assert(ResolveRelated(&cap2, 2, identities).source == Source::Cap);
+    assert(ResolveRelated(&capture2, 2, identities).slot == 1);
+    assert(ResolveRelated(&capture1, 2, identities).source == Source::Capture);
+    ids[1].capture = nullptr; // released capture must not retain ownership
+    assert(ResolveRelated(&capture2, 2, identities).slot == kUnknown);
+    ids[1].capture = &capture1; // conflicting ownership must not be guessed
+    assert(ResolveRelated(&capture1, 2, identities).slot == kUnknown);
+    ids[1].cap = &p1; // direct native actor has precedence
+    assert(ResolveRelated(&p1, 2, identities).slot == 0);
+    ids[1] = {}; // solo mode / actor teardown
+    assert(ResolveRelated(&cap2, 2, identities).slot == kUnknown);
+    assert(ResolveRelated(&other, 2, identities).source == Source::Unknown);
     return 0;
 }

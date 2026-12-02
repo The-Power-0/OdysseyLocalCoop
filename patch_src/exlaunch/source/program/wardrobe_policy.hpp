@@ -7,6 +7,11 @@ namespace ocoop::wardrobe {
 // Policy only. Native adapters supply verified save slot, actor identity,
 // inventory checks and menu lifecycle. Never infer these from controller port.
 constexpr int kUnknown = -1;
+// Runtime-observed return offset on the supported 1.4.1 executable;
+// not a dedicated closet identity. Never widen equip or shop confirmation.
+constexpr bool AllowOpenExperiment(bool enabled, bool twoPlayer, std::uintptr_t caller) {
+    return enabled && twoPlayer && caller == 0x4ffa30;
+}
 constexpr unsigned kNameCapacity = 64;
 enum class MenuKind { Closet, Shop };
 enum class Part { Body, Hat };

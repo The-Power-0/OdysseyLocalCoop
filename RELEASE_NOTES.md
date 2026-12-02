@@ -1,8 +1,10 @@
-# OdysseyTogether v0.1.0-alpha.7
+# OdysseyTogether v0.1.0-alpha.8
 
 A stability-focused prerelease for **Super Mario Odyssey 1.4.1 on Ryujinx**, using the original Switch executable. This update combines the earlier alpha.6 camera and startup improvements with the Cap Kingdom Spark Pylon fix and a built-in English full-player co-op guide.
 
 ## What's new
+
+- **Player health and heart pickups:** routes damage, death checks, standard hearts, Life-Up Hearts and recovery through the affected player. Gameplay testing reported successful. [#62](https://github.com/The-Power-0/OdysseyLocalCoop/pull/62)
 
 - **Cap Kingdom Spark Pylon:** incorporates the Test 3 protection for the scripted capture and transition. A P2-led crossing successfully reached Cascade Kingdom in Ryujinx. P1-led crossings and later pylons still require gameplay regression testing. [#11](https://github.com/The-Power-0/OdysseyLocalCoop/issues/11)
 - **Integrated co-op guide:** the English confirmation screen now describes two full characters and two controllers instead of Mario/Cappy roles. The text is applied at runtime to the existing layout; no separate OCoop Guide or extracted game files are needed. The standalone patch was playtested; the integrated display still needs an in-game check. [#57](https://github.com/The-Power-0/OdysseyLocalCoop/issues/57)

@@ -2,6 +2,19 @@
 
 All notable public changes will be documented here.
 
+## v0.1.0-alpha.8
+
+### Fixed
+
+- Routed damage and death checks through the affected co-op player's health.
+- Routed 2D and 3D hearts and Life-Up Hearts to the collecting player, including captures.
+- Kept partner health independent during respawn.
+
+### Verified
+
+- The maintainer reported the health and pickup fix working in Ryujinx gameplay testing.
+- Host health regression tests and both 1.0.0 and 1.4.1 build/package CI jobs passed.
+
 ## v0.1.0-alpha.5
 
 ### Added

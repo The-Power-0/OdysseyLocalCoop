@@ -4,16 +4,17 @@ OdysseyTogether is a shared-screen, two-player mod for [Super Mario Odyssey](htt
 
 ## Download & install
 
-**Current development version: v0.1.0-alpha.7 — Super Mario Odyssey 1.4.1 on Ryujinx.** Download the newest available prerelease from [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases).
+**Current development version: v0.1.0-alpha.8 — Super Mario Odyssey 1.4.1 on Ryujinx.** Download the newest available prerelease from [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases).
 
 1. Configure two controllers in Ryujinx and confirm Odyssey is on **1.4.1**.
 2. Right-click the game and choose **Open Mods Directory**.
-3. Back up saves and disable/remove previous co-op mods, including the separate `OCoop Guide` entry when upgrading to alpha.7.
+3. Back up saves and disable/remove previous co-op mods, including the separate `OCoop Guide` entry when upgrading to alpha.8.
 4. Extract the release ZIP so the directory contains `OdysseyTogether/exefs` and `OdysseyTogether/romfs`.
 5. Enter a stage and select **Two Players** from the pause menu.
 
-## What's new in alpha.7
+## What's new in alpha.8
 
+- Player-specific damage, death, and recovery checks, plus correctly routed 2D/3D heart and Life-Up pickups. The maintainer reports the health fix works in gameplay testing.
 - Cap Kingdom Spark Pylon recovery protection: a P2-led crossing to Cascade succeeded in Ryujinx testing.
 - Integrated English **Local Co-op** confirmation: two full characters, two controllers, no separate guide patch required.
 - Improved shared camera framing and faster off-screen recovery, carried forward from alpha.6.

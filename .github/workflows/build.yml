@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - game: "1.0.0"
-            artifact: OdysseyLocalCoop-v0.1.0-alpha.5
+            artifact: OdysseyLocalCoop-v0.1.0-alpha.8
           - game: "1.4.1"
-            artifact: OdysseyLocalCoop-v0.1.0-alpha.5-smo-1.4.1
+            artifact: OdysseyTogether-v0.1.0-alpha.8-smo-1.4.1
     steps:
       - name: Check out pinned sources
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

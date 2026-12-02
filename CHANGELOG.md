@@ -1,15 +1,29 @@
 # Changelog
 
-All notable public changes will be documented here.
+Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
-## v0.1.0-alpha.9
+## v0.1.0-alpha.9 — Ownership Core
 
-- Ownership Core: centralized actor/controller lookup, generation-safe event and pickup scopes, capture-aware identity, recovery and transition isolation.
-- Experimental opt-in 1.4.1 door bind routing and bounded boss/cinematic diagnostic traces. Native gameplay verification is still required.
+- Centralized player, controller, cap and capture identity; added scene-generation safety for interaction, pickup and recovery contexts.
+- Separated event ownership from native player-query redirection.
+- Added experimental opt-in door routing and boss/cinematic diagnostics. Gameplay validation remains pending.
 
-## v0.1.0-alpha.8
+## v0.1.0-alpha.8 — Independent Health
 
-- Independent player damage, last-heart decisions, standard hearts, Life-Ups and recovery routing (PR #62).
+- Corrected per-player damage, death checks, heart pickups, Life-Up Hearts and recovery routing. Gameplay testing reported successful.
+
+## v0.1.0-alpha.7 — Spark Pylon & Co-op Guide
+
+- Added scripted Spark Pylon capture and transition protection; P2-led travel to Cascade succeeded in Ryujinx.
+- Integrated the English two-full-player confirmation guide, removing the separate guide patch requirement.
+
+## v0.1.0-alpha.6 — OdysseyTogether
+
+- Introduced the OdysseyTogether prerelease targeting the original Switch 1.4.1 executable in Ryujinx.
+- Improved shared camera framing and shortened off-screen recovery when a safe partner is available.
+- Hid the Joy-Con startup guide.
+- Added development recovery safeguards, story diagnostics and an opt-in Test Lab.
+- Introduced the installer-free Ryujinx package.
 
 ## v0.1.0-alpha.5
 

@@ -76,5 +76,18 @@ int main() {
     assert(saved.Put(16, p1));
     assert(!saved.Find(1));
     assert(saved.Find(0x100000001LL));
+    TraceBudget<2, 2> stickBudget;
+    TraceBudget<2, 3> decideBudget;
+    for (int i=0; i<500; ++i)
+        assert(stickBudget.Allow(0x49d07c) == (i < 2));
+    assert(stickBudget.Allow(0x1234));
+    assert(!stickBudget.Allow(0x5678));
+    assert(decideBudget.Allow(0x1234)); // stick flood cannot consume decide budget
+    assert(decideBudget.Allow(0x1234));
+    assert(decideBudget.Allow(0x1234));
+    assert(!decideBudget.Allow(0x1234));
+    assert(decideBudget.Allow(0x5678));
+    stickBudget.Reset();
+    assert(stickBudget.Allow(0x5678));
     return 0;
 }

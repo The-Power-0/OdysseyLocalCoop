@@ -1005,7 +1005,7 @@ static void SceneBoundary() {
     sEvent.generation = sQuery.generation;
 }
 static void TraceEvent(const EventFrame& event, bool accepted) {
-    if (!ocoop::config::Get().debugMenuEnabled) return;
+    if (!ocoop::config::Get().debugMenuEnabled && !ocoop::config::Get().storyOwnershipTrace) return;
     static unsigned counts[9]{};
     const unsigned kind = static_cast<unsigned>(event.kind);
     if (kind == 0 || kind >= 9 || counts[kind] >= 48) return;
@@ -1014,6 +1014,16 @@ static void TraceEvent(const EventFrame& event, bool accepted) {
                 kind, event.owner.slot, static_cast<unsigned>(event.owner.source),
                 event.generation, static_cast<int>(accepted),
                 static_cast<int>(event.generation != sQuery.generation));
+}
+static void TraceDemo(int participant, const char* phase, uintptr_t caller) {
+    if (!ocoop::config::Get().storyOwnershipTrace) return;
+    static unsigned count = 0;
+    if (count++ >= 96) return;
+    const uintptr_t base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+    const uintptr_t offset = exl::util::GetMainModuleInfo().m_Text.InRange(caller) ? caller - base : 0;
+    Logging.Log("[OCoop] STORY cinematic phase=%s participant=%d event=%u initiator=%d generation=%u caller=0x%lx",
+                phase, participant, static_cast<unsigned>(sEvent.kind), sEvent.owner.slot,
+                sQuery.generation, (unsigned long)offset);
 }
 static void* ActorAt(const void* anchor, int slot, const void** holder = nullptr) {
     if (holder) *holder = nullptr;
@@ -4699,6 +4709,51 @@ HOOK_DEFINE_TRAMPOLINE(Patch0047PictureReceiveMsg) {
 };
 #endif
 
+#if OCOOP_GAME == 130
+// Candidate door entry points are version-specific and gated by the verified
+// executable build ID. The adapter remains native unless explicitly enabled.
+template<ptrdiff_t Address>
+struct ExperimentalDoor : exl::hook::impl::TrampolineHook<ExperimentalDoor<Address>> {
+    static bool Callback(void* door, const void* msg, void* sender, void* receiver) {
+        const auto& config = ocoop::config::Get();
+        if ((!config.experimentalDoorOwnership && !config.storyOwnershipTrace) ||
+            !IsPtr8((uintptr_t)door) || !IsPtr8((uintptr_t)msg))
+            return ExperimentalDoor::Orig(door, msg, sender, receiver);
+        auto bindStart = OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindStart);
+        auto bindInit = OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindInit);
+        const bool bind = bindStart(msg) || bindInit(msg);
+        if (!bind) return ExperimentalDoor::Orig(door, msg, sender, receiver);
+        const auto owner = players::DirectOwner(players::SenderSlot(door, sender, 2, true));
+        const players::EventScope event(players::sEvent, players::sQuery.generation,
+            players::EventKind::Door, owner);
+        const auto snapshot = players::sEvent;
+        bool accepted;
+        if (players::RouteDoor(config.experimentalDoorOwnership, bind, owner)) {
+            const players::QueryScope route(players::sQuery, players::FrameFor(door, owner.slot));
+            accepted = ExperimentalDoor::Orig(door, msg, sender, receiver);
+        } else {
+            const players::QueryScope native(players::sQuery, {});
+            accepted = ExperimentalDoor::Orig(door, msg, sender, receiver);
+        }
+        players::TraceEvent(snapshot, accepted);
+        return accepted;
+    }
+    static void InstallCandidate() {
+        const auto address = (uintptr_t)exl::util::modules::GetTargetOffset(Address);
+        if (!exl::util::GetMainModuleInfo().m_Text.InRange(address)) return;
+        const auto instruction = *reinterpret_cast<const uint32_t*>(address);
+        if (!players::CandidateDoorEntry(instruction)) {
+            Logging.Log("[OCoop] OWNER door candidate skipped offset=0x%lx entry=0x%08x",
+                        (unsigned long)Address, instruction);
+            return;
+        }
+        ExperimentalDoor::InstallAtOffset(Address);
+        Logging.Log("[OCoop] OWNER door candidate installed offset=0x%lx (routing opt-in)",
+                    (unsigned long)Address);
+    }
+};
+#endif
+
 HOOK_DEFINE_TRAMPOLINE(Patch0017DokanReceiveMsg) {
     static unsigned long Callback(void* self, void* msg, void* other, void* target) {
         const int idx = players::SenderSlot(self, other, 4, true);
@@ -6060,6 +6115,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
         uintptr_t player = (uintptr_t)self;
         if (IsPtr8(player)) {
             int idx = patch0012::HolderIdxOf(player);
+            players::TraceDemo(idx, "start", (uintptr_t)__builtin_return_address(0));
             if (idx >= 0) {
                 bool shield = false;
                 uintptr_t keeper = *(uintptr_t*)(player + 0x208);
@@ -6097,6 +6153,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldEnd) {
          * state. Then drop our injected flag so exeHackDemoPuppetable's next
          * tick returns the player to the plain Hack nerve natively. */
         const unsigned generation = players::sQuery.generation;
+        if (ocoop::config::Get().storyOwnershipTrace && IsPtr8((uintptr_t)self))
+            players::TraceDemo(patch0012::HolderIdxOf((uintptr_t)self), "end",
+                               (uintptr_t)__builtin_return_address(0));
         Orig(self);
         if (generation != players::sQuery.generation) return;
         uintptr_t player = (uintptr_t)self;
@@ -6875,6 +6934,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     Patch0053PylonTraceCapture::InstallAtOffset(PatchOffsets::PlayerHackKeeperSetupHack);
     Patch0053PylonTraceCaptureEnd::InstallAtOffset(PatchOffsets::PlayerHackKeeperEndHack);
     Patch0053PylonTraceAbyss::InstallAtOffset(PatchOffsets::AlSetNerve);
+    ExperimentalDoor<PatchOffsets::DoorWarpReceiveMsg>::InstallCandidate();
+    ExperimentalDoor<PatchOffsets::DoorWarpStageChangeReceiveMsg>::InstallCandidate();
     Logging.Log("[OCoop] Spark Pylon rider-aware exit installed");
     Logging.Log("[OCoop] Spark Pylon Test 3: scripted rider guards and capture/recovery trace installed");
 #endif

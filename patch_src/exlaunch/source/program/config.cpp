@@ -19,6 +19,7 @@ Settings sSettings = {
     10.0f,
     3000.0f, 1.1f, 5.0f, true,
     false, // developer P0 Test Lab off by default
+    false, false, // experimental door routing and story tracing
     true, 10, -560.0f, 260.0f, -64.0f,
     true, 3, 0.0f, 0.0f,
 };
@@ -30,6 +31,7 @@ Settings Defaults() {
         10.0f,
         3000.0f, 1.1f, 5.0f, true,
     false, // developer P0 Test Lab off by default
+    false, false, // experimental door routing and story tracing
         true, 10, -560.0f, 260.0f, -64.0f,
         true, 3, 0.0f, 0.0f,
     };
@@ -168,6 +170,10 @@ void ParseConfigText(const char* text, size_t length, Settings* settings) {
             settings->bubbleWaterCountsAsGround = value != 0.0f;
         } else if (KeyEquals(cur, keyEnd, "debug.menu.enabled")) {
             settings->debugMenuEnabled = value != 0.0f;
+        } else if (KeyEquals(cur, keyEnd, "experimental.door_ownership")) {
+            settings->experimentalDoorOwnership = value != 0.0f;
+        } else if (KeyEquals(cur, keyEnd, "debug.story_ownership")) {
+            settings->storyOwnershipTrace = value != 0.0f;
         } else if (KeyEquals(cur, keyEnd, "competition.coin.enabled")) {
             settings->coinRaceEnabled = value != 0.0f;
         } else if (KeyEquals(cur, keyEnd, "competition.coin.target")) {
@@ -236,6 +242,7 @@ void LogSettings(const char* state) {
                 state, sSettings.bubbleDistance, sSettings.bubbleHoldSeconds,
                 sSettings.bubbleCooldownSeconds,
                 sSettings.bubbleWaterCountsAsGround ? 1 : 0, kConfigPath);
+    Logging.Log("[OCoop] OWNER config door=%d story-trace=%d", sSettings.experimentalDoorOwnership ? 1 : 0, sSettings.storyOwnershipTrace ? 1 : 0);
     Logging.Log("[OCoop] P0-LAB config enabled=%d (development-only; no stage/save warp)", sSettings.debugMenuEnabled ? 1 : 0);
     Logging.Log("[OCoop] CONFIG-0001 %s competition coin=%d/%d moon=%d/%d panel=(%.0f,%.0f)",
                 state, sSettings.coinRaceEnabled ? 1 : 0, sSettings.coinRaceTarget,

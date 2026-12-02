@@ -20,6 +20,8 @@ struct Settings {
     bool bubbleWaterCountsAsGround;
 
     bool debugMenuEnabled;
+    bool experimentalDoorOwnership;
+    bool storyOwnershipTrace;
 
     bool coinRaceEnabled;
     int coinRaceTarget;

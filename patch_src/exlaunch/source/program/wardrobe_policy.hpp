@@ -9,11 +9,21 @@ namespace ocoop::wardrobe {
 constexpr int kUnknown = -1;
 // Validate the actual Closet::control -> request-icon direct call edge
 // before installing any actor-specific experiment. Both B and BL use imm26.
-constexpr bool BranchTargets(std::uint32_t insn, std::uintptr_t pc, std::uintptr_t target) {
-    if ((insn & 0x7c000000u) != 0x14000000u) return false;
+constexpr std::uintptr_t DirectBranchTarget(std::uint32_t insn, std::uintptr_t pc) {
+    if ((insn & 0x7c000000u) != 0x14000000u) return 0;
     const std::int64_t imm = insn & 0x03ffffffu;
     const std::int64_t signedImm = imm >= 0x02000000 ? imm - 0x04000000 : imm;
-    return static_cast<std::int64_t>(pc) + 4 * signedImm == static_cast<std::int64_t>(target);
+    const auto target = static_cast<std::int64_t>(pc) + 4 * signedImm;
+    return target > 0 ? static_cast<std::uintptr_t>(target) : 0;
+}
+constexpr bool BranchTargets(std::uint32_t insn, std::uintptr_t pc, std::uintptr_t target) {
+    return target != 0 && DirectBranchTarget(insn, pc) == target;
+}
+constexpr bool IsDirectCall(std::uint32_t insn) {
+    return (insn & 0xfc000000u) == 0x94000000u;
+}
+constexpr bool IsReturn(std::uint32_t insn) {
+    return (insn & 0xfffffc1fu) == 0xd65f0000u;
 }
 constexpr bool SelectP2Open(bool enabled, bool twoPlayer, bool p1Press,
                             bool p2Press, bool nearerP2, bool validHolder) {

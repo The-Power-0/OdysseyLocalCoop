@@ -7,10 +7,17 @@ namespace ocoop::wardrobe {
 // Policy only. Native adapters supply verified save slot, actor identity,
 // inventory checks and menu lifecycle. Never infer these from controller port.
 constexpr int kUnknown = -1;
-// Runtime-observed return offset on the supported 1.4.1 executable;
-// not a dedicated closet identity. Never widen equip or shop confirmation.
-constexpr bool AllowOpenExperiment(bool enabled, bool twoPlayer, std::uintptr_t caller) {
-    return enabled && twoPlayer && caller == 0x4ffa30;
+// Validate the actual Closet::control -> request-icon direct call edge
+// before installing any actor-specific experiment. Both B and BL use imm26.
+constexpr bool BranchTargets(std::uint32_t insn, std::uintptr_t pc, std::uintptr_t target) {
+    if ((insn & 0x7c000000u) != 0x14000000u) return false;
+    const std::int64_t imm = insn & 0x03ffffffu;
+    const std::int64_t signedImm = imm >= 0x02000000 ? imm - 0x04000000 : imm;
+    return static_cast<std::int64_t>(pc) + 4 * signedImm == static_cast<std::int64_t>(target);
+}
+constexpr bool SelectP2Open(bool enabled, bool twoPlayer, bool p1Press,
+                            bool p2Press, bool nearerP2, bool validHolder) {
+    return enabled && twoPlayer && !p1Press && p2Press && nearerP2 && validHolder;
 }
 constexpr unsigned kNameCapacity = 64;
 enum class MenuKind { Closet, Shop };

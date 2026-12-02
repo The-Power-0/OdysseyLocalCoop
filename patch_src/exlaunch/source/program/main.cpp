@@ -2611,8 +2611,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0028BlockBrick2DCoin) {
             }
         }
 
+        const unsigned generation = players::sQuery.generation;
         const bool accepted = Orig(block, message, other, selfSensor);
-        if (!accepted || !isPlayerUpperPunch || idx < 0)
+        if (generation != players::sQuery.generation ||
+            !accepted || !isPlayerUpperPunch || idx < 0)
             return accepted;
 
         bool repaired = false;
@@ -2663,8 +2665,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0028BlockQuestion2DCoin) {
             }
         }
 
+        const unsigned generation = players::sQuery.generation;
         const bool accepted = Orig(block, message, other, selfSensor);
-        if (!accepted || !isPlayerUpperPunch || idx < 0)
+        if (generation != players::sQuery.generation ||
+            !accepted || !isPlayerUpperPunch || idx < 0)
             return accepted;
 
         bool repaired = false;
@@ -2694,12 +2698,16 @@ HOOK_DEFINE_TRAMPOLINE(Patch0028BlockQuestion2DCoin) {
 
 HOOK_DEFINE_TRAMPOLINE(Patch0019DirectCoin3D) {
     static bool Callback(void* receiver, void* sender) {
+        int idx = -1;
+        if (IsPtr8((uintptr_t)receiver) && IsPtr8((uintptr_t)sender)) {
+            auto getSensorHost = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
+            idx = coinrace::ResolvePlayerIndex(getSensorHost(receiver), sender);
+        }
+        const unsigned generation = players::sQuery.generation;
         bool accepted = Orig(receiver, sender);
-        if (!accepted || !IsPtr8((uintptr_t)receiver) || !IsPtr8((uintptr_t)sender))
+        if (!accepted || generation != players::sQuery.generation ||
+            !IsPtr8((uintptr_t)receiver) || !IsPtr8((uintptr_t)sender))
             return accepted;
-        auto getSensorHost = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-        void* receiverHost = getSensorHost(receiver);
-        int idx = coinrace::ResolvePlayerIndex(receiverHost, sender);
         if (idx >= 0) {
             coinrace::Credit(idx, 1, "direct3d");
         } else {
@@ -2714,14 +2722,17 @@ HOOK_DEFINE_TRAMPOLINE(Patch0019DirectCoin3D) {
 
 HOOK_DEFINE_TRAMPOLINE(Patch0019DirectCoin2D) {
     static bool Callback(void* coin, const void* message, void* other, void* selfSensor) {
+        bool itemGet = false;
+        int idx = -1;
+        if (IsPtr8((uintptr_t)coin) && IsPtr8((uintptr_t)message) && IsPtr8((uintptr_t)other)) {
+            auto isMsgItemGet2D = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsMsgItemGet2D);
+            itemGet = isMsgItemGet2D(message);
+            if (itemGet) idx = coinrace::ResolvePlayerIndex(coin, other);
+        }
+        const unsigned generation = players::sQuery.generation;
         bool accepted = Orig(coin, message, other, selfSensor);
-        if (!accepted || !IsPtr8((uintptr_t)coin) || !IsPtr8((uintptr_t)message) ||
-            !IsPtr8((uintptr_t)other))
+        if (!accepted || !itemGet || generation != players::sQuery.generation)
             return accepted;
-        auto isMsgItemGet2D = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsMsgItemGet2D);
-        if (!isMsgItemGet2D(message))
-            return accepted;
-        int idx = coinrace::ResolvePlayerIndex(coin, other);
         if (idx >= 0) {
             coinrace::Credit(idx, 1, "direct2d");
         } else {

@@ -99,5 +99,12 @@ int main() {
     assert(!SelectP2Open(true, true, false, true, true, false));
     assert(!SelectP2Open(false, true, false, true, true, true));
     assert(!SelectP2Open(true, false, false, true, true, true));
+    assert(DirectBranchTarget(0x94000004u, 0x1000) == 0x1010);
+    assert(DirectBranchTarget(0x17fffffcu, 0x1010) == 0x1000);
+    assert(DirectBranchTarget(0xd65f03c0u, 0x1000) == 0);
+    assert(IsDirectCall(0x94000004u));
+    assert(!IsDirectCall(0x14000004u));
+    assert(IsReturn(0xd65f03c0u));
+    assert(!IsReturn(0x94000004u));
     return 0;
 }

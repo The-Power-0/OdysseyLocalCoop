@@ -1151,6 +1151,10 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
 // atomically at the stage boundary and bound log volume across the session.
 namespace wardrobe_trace {
 static std::atomic<bool> sEnabled{false};
+#if OCOOP_GAME == 130
+// Main-thread synchronous scope; no actor pointer outlives the native call.
+static players::GenerationValue<bool> sClosetOpen{};
+#endif
 static std::atomic<unsigned> sGeneration{0};
 static std::atomic_flag sTraceLock = ATOMIC_FLAG_INIT;
 static ocoop::wardrobe::TraceBudget<256, 1> sLayouts;
@@ -6527,17 +6531,15 @@ HOOK_DEFINE_TRAMPOLINE(Patch0049UiRightStick) {
  * (Ghidra run 20260726-120342) — so calling it a second time under the scope is
  * safe. Its GameDataHolderAccessor argument is a single GameDataHolder* (decomp
  * src/System/GameDataHolderAccessor.h), i.e. the object carrying +0x245. */
-// The 1.4.1 test log observed 0x4ffa30 immediately before the closet demo.
-// This may be a shared request-icon helper: experimental only, never route
-// equip (0x482718) or generic shop confirmation. Orig executes exactly once.
+// Only widen the native input predicate inside a validated closet-control
+// scope. V3's broad caller-based predicate accepted P2 input but didn't
+// select the interacting actor. Orig executes exactly once.
 HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
     static bool Callback(const void* sceneObjHolder) {
         const auto lr = (uintptr_t)__builtin_return_address(0);
         bool accepted = false;
 #if OCOOP_GAME == 130
-        const auto caller = wardrobe_trace::Caller(lr);
-        if (ocoop::wardrobe::AllowOpenExperiment(ocoop::config::Get().wardrobeInputExperiment,
-                                                  patch0052::IsTwoPlayer(), caller) &&
+        if (wardrobe_trace::sClosetOpen.Get(players::sQuery.generation) &&
             IsPtr8((uintptr_t)sceneObjHolder)) {
             const int p1 = players::ControllerPort(0), p2 = players::ControllerPort(1);
             auto connected = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected);
@@ -6651,6 +6653,69 @@ HOOK_DEFINE_TRAMPOLINE(Patch0050BalloonWait) {
         }
     }
 };
+
+#if OCOOP_GAME == 130
+// Symbol map candidate: Closet::control, 68 bytes; shared request-icon helper,
+// 220 bytes. Require a direct B/BL edge in the running executable, not just
+// matching public symbols. If validation fails, leave the game unchanged.
+namespace wardrobe_closet {
+constexpr ptrdiff_t kControl = 0x24e62c;
+constexpr unsigned kControlSize = 68;
+constexpr ptrdiff_t kRequestIcon = 0x55b2fc;
+constexpr ptrdiff_t kTriggerA = 0x85c2e8;
+}
+HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
+    static void Callback(void* self) {
+        const auto& config = ocoop::config::Get();
+        if (!config.wardrobeInputExperiment || !patch0052::IsTwoPlayer() ||
+            !IsPtr8((uintptr_t)self) || !patch0049::AreBothPortsPresent()) {
+            Orig(self);
+            return;
+        }
+        const int p1 = players::ControllerPort(0), p2 = players::ControllerPort(1);
+        if (p1 < 0 || p2 < 0 || p1 == p2) { Orig(self); return; }
+        auto pressed = OcoopFn<bool (*)(int)>(wardrobe_closet::kTriggerA);
+        const bool p1Press = pressed(p1), p2Press = pressed(p2);
+        if (p1Press || !p2Press) { Orig(self); return; }
+        float d1 = 0.0f, d2 = 0.0f;
+        const bool nearerP2 = patch0050::NearerPlayerIndex(self, &d1, &d2) == 1;
+        const auto frame = nearerP2 ? players::FrameFor(self, 1) : players::QueryFrame{};
+        if (!ocoop::wardrobe::SelectP2Open(config.wardrobeInputExperiment, true, p1Press,
+                                         p2Press, nearerP2, frame.holder != nullptr)) {
+            Orig(self);
+            return;
+        }
+        const unsigned generation = players::sQuery.generation;
+        const players::QueryScope lookup(players::sQuery, frame);
+        const players::GenerationScope<bool> activation(wardrobe_trace::sClosetOpen,
+                                                        players::sQuery.generation, true);
+        static unsigned logged = 0;
+        if (config.wardrobeTrace && logged++ < 24)
+            Logging.Log("[OCoop] WARDROBE closet P2 actor-scope generation=%u d1sq=%f d2sq=%f",
+                        generation, d1, d2);
+        Orig(self);
+    }
+    static void InstallCandidate() {
+        const auto begin = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kControl);
+        const auto target = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kRequestIcon);
+        const auto button = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kTriggerA);
+        const auto& code = exl::util::GetMainModuleInfo().m_Text;
+        if (!code.InRange(begin) || !code.InRange(begin + wardrobe_closet::kControlSize - 4) ||
+            !code.InRange(target) || !code.InRange(button)) return;
+        const auto entry = *reinterpret_cast<const uint32_t*>(begin);
+        bool edge = false;
+        for (unsigned i = 0; i < wardrobe_closet::kControlSize; i += 4)
+            edge |= ocoop::wardrobe::BranchTargets(*reinterpret_cast<const uint32_t*>(begin + i),
+                                                 begin + i, target);
+        if (!edge || !players::CandidateDoorEntry(entry)) {
+            Logging.Log("[OCoop] WARDROBE closet candidate skipped edge=%d entry=0x%08x", edge, entry);
+            return;
+        }
+        WardrobeClosetControl::InstallAtOffset(wardrobe_closet::kControl);
+        Logging.Log("[OCoop] WARDROBE closet candidate installed (verified direct edge; opt-in)");
+    }
+};
+#endif
 
 /* Advance / skip the running conversation. The scope covers the whole state so
  * rs::isTriggerUiDecide AND rs::isTriggerUiCancel both see the native dual-port
@@ -7342,6 +7407,9 @@ extern "C" void exl_main(void* x0, void* x1) {
 
 #if PATCH_0050_ENABLED
     Patch0050BalloonWait::InstallAtOffset(PatchOffsets::EventFlowNodeMessageBalloonExeWait);
+#if OCOOP_GAME == 130
+    WardrobeClosetControl::InstallCandidate();
+#endif
     Patch0050TalkTextAnim::InstallAtOffset(PatchOffsets::TalkMessageExeTextAnim);
     Patch0050TalkIconWait::InstallAtOffset(PatchOffsets::TalkMessageExeIconWait);
     Logging.Log("[OCoop] PATCH-0050 installed (P2 NPC talk: balloon @ 0x1b79ec nearest-player, message @ 0x20de5c/0x20e068 dual-port)");

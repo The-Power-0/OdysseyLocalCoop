@@ -7,6 +7,7 @@
 #include "program/p0_test_lab.hpp"
 #include "program/player_health.hpp"
 #include "program/player_ownership.hpp"
+#include "program/wardrobe_policy.hpp"
 #include "program/recovery_policy.hpp"
 #include "program/diagnostics.hpp"
 #include "program/diagnostics_profile.hpp"
@@ -1144,6 +1145,31 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
     return {};
 }
 } // namespace players
+
+// Discovery only. No routing, native save mutations, or actor refreshes.
+// Layout initialization may execute on a loader thread; publish the setting
+// atomically at the stage boundary and bound log volume across the session.
+namespace wardrobe_trace {
+static std::atomic<bool> sEnabled{false};
+static std::atomic<unsigned> sLayouts{0};
+static std::atomic<unsigned> sInputs{0};
+static uintptr_t Caller(uintptr_t lr) {
+    if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr)) return 0;
+    return lr - (uintptr_t)exl::util::modules::GetTargetOffset(0);
+}
+static void Layout(const char* archive, uintptr_t lr) {
+    if (!sEnabled.load(std::memory_order_relaxed) || !archive) return;
+    ocoop::wardrobe::Name name;
+    if (!name.Assign(archive)) return;
+    if (sLayouts.fetch_add(1, std::memory_order_relaxed) >= 256) return;
+    Logging.Log("[OCoop] WARDROBE layout=%s caller=0x%lx", name.text, (unsigned long)Caller(lr));
+}
+static void Input(const char* type, uintptr_t lr) {
+    if (!sEnabled.load(std::memory_order_relaxed)) return;
+    if (sInputs.fetch_add(1, std::memory_order_relaxed) >= 128) return;
+    Logging.Log("[OCoop] WARDROBE input=%s caller=0x%lx", type, (unsigned long)Caller(lr));
+}
+} // namespace wardrobe_trace
 
 #if PATCH_0046_ENABLED
 namespace cliffcamera {
@@ -4011,6 +4037,7 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
          * placement consume the same file for the new scene. */
         players::SceneBoundary();
         ocoop::config::Reload();
+        wardrobe_trace::sEnabled.store(ocoop::config::Get().wardrobeTrace, std::memory_order_relaxed);
 #if OCOOP_GAME == 130
         pylon::Reset();
 #endif
@@ -6356,8 +6383,10 @@ static unsigned sLoggedDecide = 0;
 HOOK_DEFINE_TRAMPOLINE(Patch0049UiLeftStick) {
     static patch0049::Vec2f Callback(const void* sceneObjHolder) {
         patch0049::Vec2f native = Orig(sceneObjHolder);
-        if (!patch0049::IsStickNeutral(native))
+        if (!patch0049::IsStickNeutral(native)) {
+            wardrobe_trace::Input("left-stick-native", (uintptr_t)__builtin_return_address(0));
             return native;
+        }
         if (!patch0049::AreBothPortsPresent())
             return native;
 
@@ -6368,6 +6397,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0049UiLeftStick) {
         patch0049::Vec2f dual = Orig(sceneObjHolder);
         if (patch0049::IsStickNeutral(dual))
             return native;
+        wardrobe_trace::Input("left-stick-dual", (uintptr_t)__builtin_return_address(0));
         if (patch0049::sLoggedPan < 20) {
             ++patch0049::sLoggedPan;
             Logging.Log("[OCoop] PATCH-0049 map pan from second port x=%d y=%d (milli)",
@@ -6409,6 +6439,17 @@ HOOK_DEFINE_TRAMPOLINE(Patch0049UiRightStick) {
  * (Ghidra run 20260726-120342) — so calling it a second time under the scope is
  * safe. Its GameDataHolderAccessor argument is a single GameDataHolder* (decomp
  * src/System/GameDataHolderAccessor.h), i.e. the object carrying +0x245. */
+// This native predicate's signature and offset are already used by the
+// Development Lab. Observe accepted calls only; never call it twice here.
+HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
+    static bool Callback(const void* sceneObjHolder) {
+        const bool accepted = Orig(sceneObjHolder);
+        if (accepted)
+            wardrobe_trace::Input("decide", (uintptr_t)__builtin_return_address(0));
+        return accepted;
+    }
+};
+
 HOOK_DEFINE_TRAMPOLINE(Patch0049MapConfirm) {
     static bool Callback(void* self, void* gameDataHolder, const void* iconInfo) {
         if (Orig(self, gameDataHolder, iconInfo))
@@ -6789,6 +6830,7 @@ HOOK_DEFINE_INLINE(ReplaceCoopGuideText) {
 // only, leaving the title background and both native state machines active.
 HOOK_DEFINE_TRAMPOLINE(ControllerGuideLayoutInit) {
     static void Callback(void* actor, const void* init, const char* archive, const char* suffix) {
+        wardrobe_trace::Layout(archive, (uintptr_t)__builtin_return_address(0));
         if (archive && std::strcmp(archive, "ControllerGuideMulti") == 0) {
             guide::LayoutMessages messages;
             const guide::ScopedLayoutMessages scope(messages);
@@ -7181,6 +7223,10 @@ extern "C" void exl_main(void* x0, void* x1) {
 
 #if PATCH_0049_ENABLED
     Patch0049UiLeftStick::InstallAtOffset(PatchOffsets::RsGetUiLeftStick);
+#if OCOOP_GAME == 130
+    // Exact executable build gate already applies to this installation block.
+    WardrobeTraceDecide::InstallAtOffset(PatchOffsets::RsIsTriggerUiDecide);
+#endif
     Patch0049UiRightStick::InstallAtOffset(PatchOffsets::RsGetUiRightStick);
     Patch0049MapConfirm::InstallAtOffset(PatchOffsets::StageMapTryCheckpointWarp);
     Logging.Log("[OCoop] PATCH-0049 installed (P2 map navigation: pan @ 0x576afc, zoom @ 0x576bfc, confirm @ 0x4f161c)");

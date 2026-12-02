@@ -89,11 +89,15 @@ int main() {
     assert(decideBudget.Allow(0x5678));
     stickBudget.Reset();
     assert(stickBudget.Allow(0x5678));
-    assert(AllowOpenExperiment(true, true, 0x4ffa30));
-    assert(!AllowOpenExperiment(false, true, 0x4ffa30));
-    assert(!AllowOpenExperiment(true, false, 0x4ffa30));
-    assert(!AllowOpenExperiment(true, true, 0x482718));
-    assert(!AllowOpenExperiment(true, true, 0x1cb26c));
-    assert(!AllowOpenExperiment(true, true, 0));
+    assert(BranchTargets(0x94000004u, 0x1000, 0x1010));
+    assert(BranchTargets(0x17fffffcu, 0x1010, 0x1000));
+    assert(!BranchTargets(0x54000080u, 0x1000, 0x1010));
+    assert(!BranchTargets(0x94000004u, 0x1000, 0x1020));
+    assert(SelectP2Open(true, true, false, true, true, true));
+    assert(!SelectP2Open(true, true, true, true, true, true));
+    assert(!SelectP2Open(true, true, false, true, false, true));
+    assert(!SelectP2Open(true, true, false, true, true, false));
+    assert(!SelectP2Open(false, true, false, true, true, true));
+    assert(!SelectP2Open(true, false, false, true, true, true));
     return 0;
 }

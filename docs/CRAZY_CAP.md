@@ -40,6 +40,16 @@ On the 1.4.1 test build, set `debug.wardrobe=1` in the installed `romfs/OCoop/se
 1. Start near a wardrobe; open it with P1, move once, select a previously owned item, cancel. Try P2 alone next. Note which controller responds and whether the wardrobe opens.
 2. Enter a gold-coin Crazy Cap shop, browse hats/body, cancel without purchasing; repeat the attempt with P2. Optionally repeat at purple-coin shop.
 3. Repeat P1 equip with a different already-owned item on a backed-up save and note whether the stage changes or the actor refreshes in place.
-4. Share the filtered `[OCoop] WARDROBE` lines from the portable Ryujinx log and the action/outcome sequence. No binary or asset upload is needed. Separate launches for closet and shop will reset bounded trace budgets (256 layouts, 128 input events).
+4. Share the filtered `[OCoop] WARDROBE` lines from the portable Ryujinx log and the action/outcome sequence. No binary or asset upload is needed. Separate launches reset deduplicated trace budgets; layout and input callsites are now sampled independently.
 
 This discovery step does not make P2 shopping functional. Native prompt/open, menu close and the equip/refresh routines still require verified callsites and runtime testing.
+
+## Discovery run 1 — 1.4.1 Ryujinx
+
+User reported 15 passes, 2 failures, 2 skips: P1 wardrobe works and P2 keeps its configured appearance; P2 gets a wardrobe prompt but cannot open it; P2 can open a shop but P1 controls the menu. P1 loses movement after a clothing change until P2 exits the shop area.
+
+Sanitized observed timeline: native cloth_change_event at 01:52.152, stage exit at 01:53.189, new scene initialization at 01:54.165, P2 reconstructed at 01:54.184, P2 stage-exit request at 02:21.620, another initialization at 02:22.555. Native wardrobe equip rebuilds the stage in this tested scenario. Use this native reload as a candidate for P2 appearance application after independent equipment storage is verified. The actual reason for immobility is still unknown.
+
+The original global trace budget was exhausted before the shop interaction (122 of 128 input lines were the same earlier left-stick caller 0x49d07c; no distinct shop/closet layouts survived). The follow-up build samples distinct layout and UI callsites with separate decide/stick budgets and reports both actors' control callback counts, native demo status and resolved ports, plus P1's native model names at stage initialization. It does not change gameplay routing or unlock movement.
+
+Retest P1 equip and attempt movement immediately after reload; keep P2 moving briefly, then exit shop. Next, open P2 shop and press one navigation/confirm/cancel at a time, with P1 idle. Attempt P2 wardrobe. Send the complete log. Never infer hook entry points from return offsets alone.

@@ -1040,8 +1040,26 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
     const void* holder = nullptr;
     if (slot > 0 && ValidSlot(slot) && ActorAt(anchor, slot)) {
         // Observe the native holder through the existing lookup trampoline.
-        if (ActorAt(anchor, 0, &holder) && IsPtr8((uintptr_t)holder))
+        void* p1 = ActorAt(anchor, 0, &holder);
+        if (p1 && IsPtr8((uintptr_t)holder))
             return {holder, slot, false, nullptr};
+#if OCOOP_GAME == 130
+        // Same proven SceneInfo chain used by the existing Spark Pylon hook.
+        // Some native lookups may bypass the trampoline; corroborate the
+        // scene holder against both registered actor identities before use.
+        if (p1) {
+            auto getSceneInfo = OcoopFn<const void* (*)(const void*)>(
+                PatchOffsets::AlGetActorSceneInfo);
+            const auto* info = static_cast<const unsigned char*>(getSceneInfo(anchor));
+            if (IsPtr8((uintptr_t)info)) {
+                const void* candidate = *reinterpret_cast<const void* const*>(info + 0x58);
+                void* p = ActorAt(anchor, slot);
+                if (p && ActorFromHolder(candidate, 0) == p1 &&
+                    ActorFromHolder(candidate, slot) == p)
+                    return {candidate, slot, false, nullptr};
+            }
+        }
+#endif
         static unsigned missed = 0;
         if (missed < 12) {
             ++missed;
@@ -2868,7 +2886,6 @@ HOOK_DEFINE_INLINE(Patch0024ChangeWorldDetach) {
 #endif
         if (!hadP2Hud && !hadCompetitionHud)
             return;
-        players::SceneBoundary();
 #if PATCH_0014_ENABLED
         p2hud::DetachForSceneReset();
 #endif
@@ -4536,10 +4553,12 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonExit) {
         }
 
         const bool alreadyRequested = pylon::StageChangeRequested(gameData);
+        const unsigned generation = players::sQuery.generation;
         const pylon::ScopedRiderLookup useP2(holder);
         Orig(wire);
-        if (!alreadyRequested && pylon::StageChangeRequested(gameData)) {
-            pylon::sPendingExit = {gameData, holder, p2, players::sQuery.generation};
+        if (generation == players::sQuery.generation &&
+            !alreadyRequested && pylon::StageChangeRequested(gameData)) {
+            pylon::sPendingExit = {gameData, holder, p2, generation};
             Logging.Log("[OCoop] Spark Pylon requested native stage change rider=P2");
         }
     }

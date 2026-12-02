@@ -1,0 +1,111 @@
+#pragma once
+
+#include <cstdint>
+
+namespace ocoop::wardrobe {
+
+// Policy only. Native adapters supply verified save slot, actor identity,
+// inventory checks and menu lifecycle. Never infer these from controller port.
+constexpr int kUnknown = -1;
+constexpr unsigned kNameCapacity = 64;
+enum class MenuKind { Closet, Shop };
+enum class Part { Body, Hat };
+struct Name {
+    char text[kNameCapacity]{};
+    bool Assign(const char* input) {
+        if (!input) return false;
+        unsigned n = 0;
+        for (; n < kNameCapacity; ++n) {
+            const char c = input[n];
+            if (!c) break;
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_')) return false;
+        }
+        if (n == 0 || n == kNameCapacity) return false;
+        for (unsigned i = 0; i < n; ++i) text[i] = input[i];
+        for (unsigned i = n; i < kNameCapacity; ++i) text[i] = 0;
+        return true;
+    }
+    bool Present() const { return text[0] != 0; }
+};
+struct Outfit { Name body{}, hat{}; };
+struct Context {
+    unsigned generation = 0;
+    int saveSlot = kUnknown;
+    int player = kUnknown;
+    int controller = kUnknown;
+};
+constexpr bool Valid(const Context& c) {
+    return c.saveSlot >= 0 && (c.player == 0 || c.player == 1) && c.controller >= 0;
+}
+constexpr bool Same(const Context& a, const Context& b) {
+    return a.generation == b.generation && a.saveSlot == b.saveSlot &&
+           a.player == b.player && a.controller == b.controller;
+}
+struct Ticket { Context owner{}; std::uint64_t sequence = 0; };
+
+class Session {
+public:
+    bool Begin(Context owner, MenuKind kind, const Outfit& current, Ticket& ticket) {
+        if (active_ || !Valid(owner) || sequence_ == UINT64_MAX) return false;
+        ticket_ = {owner, ++sequence_};
+        kind_ = kind;
+        equipped_ = current;
+        preview_ = current;
+        active_ = true;
+        ticket = ticket_;
+        return true;
+    }
+    bool Owns(const Ticket& ticket, const Context& current) const {
+        return active_ && ticket.sequence == ticket_.sequence &&
+            Same(ticket.owner, ticket_.owner) && Same(current, ticket_.owner);
+    }
+    // Native inventory/availability verification is mandatory. A preview is
+    // only staged state; it must never debit coins or modify native save data.
+    bool Preview(const Ticket& ticket, const Context& current, Part part,
+                 const char* name, bool available) {
+        if (!Owns(ticket, current) || !available) return false;
+        return Select(preview_, part).Assign(name);
+    }
+    // Called after native acceptance and an independently verified ownership
+    // check. A shop purchase without equip leaves the outfit unchanged.
+    bool Accept(const Ticket& ticket, const Context& current, Part part,
+                const char* name, bool nativeAccepted, bool owned, bool equip) {
+        if (!Owns(ticket, current) || !nativeAccepted || !owned) return false;
+        Name validated;
+        if (!validated.Assign(name)) return false;
+        if (equip) Select(equipped_, part) = validated;
+        preview_ = equipped_;
+        return true;
+    }
+    bool Close(const Ticket& ticket, const Context& current, Outfit& result) {
+        if (!Owns(ticket, current)) return false;
+        result = equipped_;
+        Invalidate();
+        return true;
+    }
+    void Invalidate() {
+        active_ = false;
+        ticket_ = {};
+        equipped_ = {};
+        preview_ = {};
+    }
+    void Observe(const Context& current) {
+        if (active_ && !Same(current, ticket_.owner)) Invalidate();
+    }
+    bool Active() const { return active_; }
+    MenuKind Kind() const { return kind_; }
+    const Outfit& PreviewOutfit() const { return preview_; }
+    const Outfit& Equipped() const { return equipped_; }
+private:
+    static Name& Select(Outfit& outfit, Part part) {
+        return part == Part::Body ? outfit.body : outfit.hat;
+    }
+    bool active_ = false;
+    std::uint64_t sequence_ = 0;
+    Ticket ticket_{};
+    MenuKind kind_ = MenuKind::Closet;
+    Outfit equipped_{}, preview_{};
+};
+
+} // namespace ocoop::wardrobe

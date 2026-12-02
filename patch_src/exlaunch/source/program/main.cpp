@@ -1196,6 +1196,25 @@ static void Input(const char* type, uintptr_t lr) {
     Logging.Log("[OCoop] WARDROBE input=%s caller=0x%lx generation=%u",
                 type, (unsigned long)caller, sGeneration.load(std::memory_order_relaxed));
 }
+#if OCOOP_GAME == 130
+// Same PlayerInfo -> PlayerInput chain as PATCH-0025. The camera-stick
+// getter's known input-disabled byte (+0x98) is a read-only candidate for
+// explaining a live actor that does not move. Never write it from diagnostics.
+static int InputDisabled(void* actor) {
+    const auto address = (uintptr_t)actor;
+    if (!IsPtr8(address)) return -1;
+    const auto vt = *reinterpret_cast<const uintptr_t*>(address);
+    if (!IsPtr8(vt)) return -1;
+    const auto getter = *reinterpret_cast<void* (*const*)(uintptr_t)>(vt + 0x1a8);
+    if (!exl::util::GetMainModuleInfo().m_Text.InRange((uintptr_t)getter)) return -1;
+    const auto info = (uintptr_t)getter(address);
+    if (!IsPtr8(info)) return -1;
+    const auto input = *reinterpret_cast<const uintptr_t*>(info + PatchOffsets::PlayerInfoInput);
+    if (!IsPtr8(input)) return -1;
+    const unsigned value = *reinterpret_cast<const unsigned char*>(input + 0x98);
+    return value <= 1 ? (int)value : -1;
+}
+#endif
 static void Control(void* self, int slot, void* partner, int partnerSlot) {
     if (!sEnabled.load(std::memory_order_relaxed) || slot < 0 || slot > 1 ||
         partnerSlot != 1 - slot) return;
@@ -1218,6 +1237,12 @@ static void Control(void* self, int slot, void* partner, int partnerSlot) {
         Logging.Log("[OCoop] WARDROBE control generation=%u p1ticks=%u p2ticks=%u demo1=%u demo2=%u port1=%d port2=%d",
                     generation, counts[0], counts[1], bits & 1u, (bits >> 1) & 1u,
                     players::ControllerPort(0), players::ControllerPort(1));
+#if OCOOP_GAME == 130
+        void* p1 = slot == 0 ? self : partner;
+        void* p2 = slot == 1 ? self : partner;
+        Logging.Log("[OCoop] WARDROBE input-state generation=%u disabled1=%d disabled2=%d",
+                    generation, InputDisabled(p1), InputDisabled(p2));
+#endif
     }
 }
 } // namespace wardrobe_trace

@@ -6502,13 +6502,33 @@ HOOK_DEFINE_TRAMPOLINE(Patch0049UiRightStick) {
  * (Ghidra run 20260726-120342) — so calling it a second time under the scope is
  * safe. Its GameDataHolderAccessor argument is a single GameDataHolder* (decomp
  * src/System/GameDataHolderAccessor.h), i.e. the object carrying +0x245. */
-// This native predicate's signature and offset are already used by the
-// Development Lab. Observe accepted calls only; never call it twice here.
+// The 1.4.1 test log observed 0x4ffa30 immediately before the closet demo.
+// This may be a shared request-icon helper: experimental only, never route
+// equip (0x482718) or generic shop confirmation. Orig executes exactly once.
 HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
     static bool Callback(const void* sceneObjHolder) {
-        const bool accepted = Orig(sceneObjHolder);
-        if (accepted)
-            wardrobe_trace::Input("decide", (uintptr_t)__builtin_return_address(0));
+        const auto lr = (uintptr_t)__builtin_return_address(0);
+        bool accepted = false;
+#if OCOOP_GAME == 130
+        const auto caller = wardrobe_trace::Caller(lr);
+        if (ocoop::config::Get().wardrobeInputExperiment &&
+            patch0052::IsTwoPlayer() && caller == 0x4ffa30 &&
+            IsPtr8((uintptr_t)sceneObjHolder)) {
+            const int p1 = players::ControllerPort(0), p2 = players::ControllerPort(1);
+            auto connected = OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected);
+            if (p1 >= 0 && p2 >= 0 && p1 != p2 && connected(p1) && connected(p2)) {
+                patch0049::SeparatePlayScope scope(patch0049::FindSeparatePlayFlag(sceneObjHolder));
+                accepted = Orig(sceneObjHolder);
+                if (accepted)
+                    Logging.Log("[OCoop] WARDROBE experimental open accepted scope=%d ports=%d/%d generation=%u",
+                                scope.isActive(), p1, p2, players::sQuery.generation);
+                if (accepted) wardrobe_trace::Input("decide", lr);
+                return accepted;
+            }
+        }
+#endif
+        accepted = Orig(sceneObjHolder);
+        if (accepted) wardrobe_trace::Input("decide", lr);
         return accepted;
     }
 };

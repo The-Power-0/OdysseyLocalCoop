@@ -146,4 +146,28 @@ private:
     Row rows_[kCapacity]{};
 };
 
+// Reserve separate budgets by signal type, and sample each distinct callsite
+// rather than exhaust a global budget on one held stick or repeated layout.
+template<unsigned Capacity, unsigned Samples = 2>
+class TraceBudget {
+public:
+    bool Allow(std::uint64_t key) {
+        for (auto& entry : entries_) {
+            if (entry.used && entry.key == key) {
+                if (entry.count >= Samples) return false;
+                ++entry.count;
+                return true;
+            }
+        }
+        for (auto& entry : entries_) {
+            if (!entry.used) { entry = {key, 1, true}; return true; }
+        }
+        return false;
+    }
+    void Reset() { for (auto& entry : entries_) entry = {}; }
+private:
+    struct Entry { std::uint64_t key = 0; unsigned count = 0; bool used = false; };
+    Entry entries_[Capacity]{};
+};
+
 } // namespace ocoop::wardrobe

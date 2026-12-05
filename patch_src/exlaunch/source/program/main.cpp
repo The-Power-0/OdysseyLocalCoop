@@ -1005,10 +1005,12 @@ static EventFrame sEvent;
 // Diagnostic correlation only: an accepted Moon may precede a delayed demo.
 // Never use this record to redirect native lookups or assign a boss owner.
 static EventFrame sLastAcceptedMoon;
+static const void* sP2Moon = nullptr;
 static void SceneBoundary() {
     Invalidate(sQuery);
     sEvent = {};
     sEvent.generation = sQuery.generation;
+    sP2Moon = nullptr;
     sLastAcceptedMoon = {};
     sLastAcceptedMoon.generation = sQuery.generation;
 }
@@ -3298,6 +3300,44 @@ HOOK_DEFINE_INLINE(Patch0019ScopedAddCoin) {
 
 #if PATCH_0020_ENABLED
  
+#if OCOOP_GAME == 130
+// The two GetShine scene states use this slot-zero getter for the actor
+// performing the animation, and for its pose, camera target and cleanup.
+struct MoonDemoPlayer {
+    static void* Callback(void* scene) {
+        const auto caller = wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0));
+        void* native = OcoopFn<void* (*)(void*)>(PatchOffsets::RsGetPlayerActorFromScene)(scene);
+        if (!native || !players::sP2Moon) return native;
+        const bool regular = caller >= 0x488488 && caller <= 0x48914c;
+        const bool mainMoon = caller >= 0x4897e8 && caller <= 0x48a744;
+        if (!regular && !mainMoon) return native;
+        const void* shine = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
+        if (shine != players::sP2Moon) return native;
+        void* collector = players::ActorAt(shine, 1);
+        if (collector && caller == (regular ? 0x488754u : 0x489984u))
+            Logging.Log("[OCoop] Moon celebration collector=P2 main=%d", mainMoon);
+        return collector ? collector : native;
+    }
+    static void Install(uintptr_t first, uintptr_t last) {
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        const intptr_t target = reinterpret_cast<intptr_t>(&Callback);
+        for (uintptr_t pc = first; pc <= last; pc += 4) {
+            const auto instruction = *reinterpret_cast<const uint32_t*>(base + pc);
+            if (!ocoop::wardrobe::IsDirectCall(instruction) ||
+                !ocoop::wardrobe::BranchTargets(instruction, pc, PatchOffsets::RsGetPlayerActorFromScene))
+                continue;
+            const intptr_t delta = target - intptr_t(base + pc);
+            if (delta < -(1 << 27) || delta >= (1 << 27)) {
+                Logging.Log("[OCoop] Moon celebration call out of range");
+                return;
+            }
+            exl::patch::CodePatcher patch(pc);
+            patch.BranchLinkInstRel(delta);
+        }
+    }
+};
+#endif
+
 HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
     static bool Callback(void* shine, const void* message,
                          void* other, void* selfSensor) {
@@ -3340,6 +3380,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
             return accepted;
         const int idx = players::AcceptedSlot(snapshot, players::sQuery.generation, accepted);
         players::sLastAcceptedMoon = snapshot;
+        players::sP2Moon = idx == 1 ? shine : nullptr;
         if (idx >= 0) {
 #if PATCH_0022_ENABLED
             if (wasAlreadyGot) {
@@ -7786,6 +7827,10 @@ extern "C" void exl_main(void* x0, void* x1) {
                 ocoop::config::Get().coinRaceTarget,
                 ocoop::config::Get().moonRaceTarget);
 #if PATCH_0020_ENABLED
+#if OCOOP_GAME == 130
+    MoonDemoPlayer::Install(0x488484, 0x489148);
+    MoonDemoPlayer::Install(0x4897e4, 0x48a740);
+#endif
     Patch0020ShineCollector::InstallAtOffset(PatchOffsets::ShineReceiveMsg);
     Logging.Log("[OCoop] PATCH-0020 installed (per-player ShineGet crediting; native moon progression untouched)");
 #if PATCH_0021_ENABLED

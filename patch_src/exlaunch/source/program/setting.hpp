@@ -15,8 +15,8 @@ namespace exl::setting {
     /* How large the fake .bss heap will be. */
     constexpr size_t HeapSize = 0x5000;
 
-    /* Space for the gameplay and collector-specific health trampolines. */
-    constexpr size_t JitSize = 0x4000;
+    /* Shared trampoline pool: 200 bytes per hook, including wardrobe and shop hooks. */
+    constexpr size_t JitSize = 0x8000;
 
     /* How large the area will be inline hook pool. */
     constexpr size_t InlinePoolSize = 0x1000;

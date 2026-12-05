@@ -15,6 +15,7 @@
 #include "program/loggers.hpp"
 
 #include "nn/fs/fs_files.hpp"
+#include "nn/fs/fs_mount.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1245,18 +1246,19 @@ static bool Owns(uintptr_t list, const char* name) {
     return false;
 }
 using Journal = ocoop::wardrobe::Journal;
-static void JournalPath(char* path, unsigned slot) {
-    constexpr char prefix[] = "save:/OCoopCloset";
-    std::memcpy(path, prefix, sizeof(prefix)-1);
-    unsigned n = sizeof(prefix)-1;
+static bool wardrobeSdMounted = false;
+static void JournalPath(char* path, unsigned slot, bool legacy = false) {
+    const char* prefix = legacy ? "save:/OCoopCloset" : "ocoop:/OCoopCloset";
+    unsigned n = std::strlen(prefix);
+    std::memcpy(path, prefix, n);
     for (int shift = 60; shift >= 0; shift -= 4)
         path[n++] = "0123456789abcdef"[(saveKey >> shift) & 15];
     path[n++] = slot ? 'B' : 'A';
     std::memcpy(path+n, ".bin", 5);
 }
-static bool ReadOutfit(unsigned slot, Journal& record) {
+static bool ReadOutfit(unsigned slot, Journal& record, bool legacy = false) {
     char path[48];
-    JournalPath(path, slot);
+    JournalPath(path, slot, legacy);
     nn::fs::FileHandle handle{};
     if (nn::fs::OpenFile(&handle, path, nn::fs::OpenMode_Read)) return false;
     long size = 0;
@@ -1267,10 +1269,20 @@ static bool ReadOutfit(unsigned slot, Journal& record) {
            Owns(capList, record.outfit.hat.text);
 }
 static void LoadOutfit() {
-    Journal a{}, b{};
-    const bool first = ReadOutfit(0, a), second = ReadOutfit(1, b);
-    if (first || second) {
-        const Journal& latest = second && (!first || b.sequence > a.sequence) ? b : a;
+    if (!wardrobeSdMounted) {
+        const Result result = nn::fs::MountSdCardForDebug("ocoop");
+        wardrobeSdMounted = result == 0;
+        Logging.Log("[OCoop] CRAZYCAP wardrobe SD mount result=0x%x", unsigned(result));
+    }
+    Journal latest{};
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        Journal candidate{};
+        if (ReadOutfit(slot, candidate, true) && candidate.sequence > latest.sequence)
+            latest = candidate;
+        if (wardrobeSdMounted && ReadOutfit(slot, candidate) && candidate.sequence >= latest.sequence)
+            latest = candidate;
+    }
+    if (latest.sequence) {
         sequence = latest.sequence;
         outfit = latest.outfit;
     } else {
@@ -1283,8 +1295,7 @@ static void LoadOutfit() {
                 sequence, outfit.body.text, outfit.hat.text);
 }
 static bool StoreOutfit(const ocoop::wardrobe::Outfit& selected) {
-    if (!saveKey || sequence == UINT32_MAX ||
-        !OcoopFn<bool (*)()>(PatchOffsets::AlIsDoneSaveDataSequence)()) return false;
+    if (!wardrobeSdMounted || !saveKey || sequence == UINT32_MAX) return false;
     Journal record{};
     record.key = saveKey;
     record.sequence = sequence + 1;
@@ -6947,8 +6958,8 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
         const auto caller = wardrobe_trace::Caller(lr);
         if (crazycap::p2Closet && caller == 0x482718) {
             crazycap::pendingHat = {};
-            return crazycap::luigiOwned && crazycap::PressedA(players::ControllerPort(1)) &&
-                OcoopFn<bool (*)()>(PatchOffsets::AlIsDoneSaveDataSequence)();
+            return crazycap::luigiOwned && crazycap::wardrobeSdMounted &&
+                crazycap::PressedA(players::ControllerPort(1));
         }
         if (crazycap::talkGeneration == players::sQuery.generation && crazycap::talkPort >= 0 &&
             (caller == 0x1e8e54 || caller == 0x1e8d70 || caller == 0x1cb26c) &&

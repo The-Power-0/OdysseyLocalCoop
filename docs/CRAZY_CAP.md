@@ -77,3 +77,30 @@ With experimental.wardrobe_input=1, two distinct connected controllers, P2-only 
 The user's V4 boot log explicitly reported `closet candidate skipped edge=0 entry=0xb00088a8`. The proposed mapped address was not verified and the hook never installed; this is an address-validation failure, not a test of the new actor-selection policy. P2 does not receive the actual wardrobe interaction prompt on approach, unlike P1. Therefore an A-press-only scope would also be insufficient: proximity/eligibility/prompt routing needs to run before input. Retire the V4 installation, not relax its guard.
 
 V5 adds a read-only startup map of observed return offsets 0x4ffa30, 0x482718 and 0x1cb26c: direct call destinations, nearby candidate frame starts, bounded nearby direct calls and inbound direct references. These are candidates to correlate with known ABI and native control flow, not automatic hook authorization. It emits only derived control-flow offsets and no game dumps. It does not depend on settings or repeated gameplay. Boot to title, close the emulator and send the lines containing WARDROBE MAP. The next actual adapter must handle the prompt before any press, then constrain activation to the eligible interacting player and preserve P1 behavior. V5 itself does not fix the wardrobe, shop navigation or freeze.
+
+## December 4 gameplay candidate (SMO 1.4.1)
+
+The 19:59 run captured the P2 shop conversation at 03:37, P2's marker at
+03:43, Shop appear at 03:50 and kill at 04:12. P1 confirmed MarioCaptain
+at 04:21. Both actors entered state 0x12b2ee8 after reload; P2 left it and
+P1 remained stationary. Both controller assignments and control callbacks
+survived. The same run's successful wardrobe cancel reached the native
+end-demo routine on both players.
+
+The experimental build scopes default pad selection to an accepted P2 NPC
+interaction that enters a demo and subsequently shows the Shop layout. A
+caller filter limits redirection to native UI/pad helpers. A P1 wardrobe
+equip followed by an observed hat/body change also teaches the request-icon
+adapter the closet receiver type for that launch. P2 proximity can then
+participate in the native request. The observed equip confirmation is blocked
+in a P2-scoped closet. Purchases and independent P2 equipment are unverified.
+
+After a confirmed equip and changed appearance, the recovery candidate
+checks whether P1 remains in the observed state while P2 has returned to
+normal movement and both demo flags are clear for 90 consecutive ticks.
+It tries native demo cleanup once. It expires after 900 ticks or scene change.
+
+Use a test save. First equip a different owned hat as P1; check movement and
+camera after reload. Next try opening the wardrobe as P2 while P1 stands
+away, then cancel. Finally have P2 open the shop, try navigating with each
+pad separately, and cancel. No marker presses or purchases are needed.

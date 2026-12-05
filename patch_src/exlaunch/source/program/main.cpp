@@ -1149,6 +1149,80 @@ static QueryFrame FrameFor(const void* anchor, int slot) {
 // Discovery only. No routing, native save mutations, or actor refreshes.
 // Layout initialization may execute on a loader thread; publish the setting
 // atomically at the stage boundary and bound log volume across the session.
+#if OCOOP_GAME == 130
+namespace crazycap {
+static std::atomic<unsigned> confirmedEquip{0};
+static bool p2Closet = false;
+static uintptr_t requestType = 0, equipType = 0, learnedCloset = 0;
+static unsigned recoverGeneration = 0, healthyFrames = 0, elapsed = 0;
+static ocoop::wardrobe::Name oldHat, oldBody;
+static std::atomic<int> shopPort{-1};
+static int talkPort = -1;
+static unsigned talkGeneration = 0;
+static const void* shopLayout = nullptr;
+
+static void SceneStart() {
+    shopPort.store(-1);
+    talkPort = -1;
+    talkGeneration = recoverGeneration = healthyFrames = elapsed = 0;
+    shopLayout = nullptr;
+    requestType = 0;
+    p2Closet = false;
+}
+static void Spawn(const ocoop::wardrobe::Name& body, const ocoop::wardrobe::Name& hat) {
+    const auto previous = confirmedEquip.exchange(0);
+    const auto gen = players::sQuery.generation;
+    if (previous && gen == previous + 1 && oldBody.Present() && oldHat.Present() &&
+        body.Present() && hat.Present() && (std::strcmp(oldBody.text, body.text) ||
+                                             std::strcmp(oldHat.text, hat.text)))
+    {
+        recoverGeneration = gen;
+        if (equipType) learnedCloset = equipType;
+    }
+    equipType = 0;
+    oldHat = hat;
+    oldBody = body;
+}
+static void Control(void* p1, void* p2) {
+    const auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+    if (talkPort >= 0 && !demo(p1) && !demo(p2)) {
+        talkPort = -1;
+        shopPort.store(-1);
+    }
+    if (!recoverGeneration || recoverGeneration != players::sQuery.generation) return;
+    if (++elapsed > 900) { recoverGeneration = 0; return; }
+    const auto nerve = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::AlIsNerve);
+    const auto stuck = OcoopFn<const void*>(0x12b2ee8);
+    const bool p2Ready = nerve(p2, OcoopFn<const void*>(0x12b2e20)) ||
+                         nerve(p2, OcoopFn<const void*>(0x12b2e30));
+    if (demo(p1) || demo(p2) || !p2Ready || !nerve(p1, stuck)) {
+        healthyFrames = 0;
+        return;
+    }
+    if (++healthyFrames < 90) return;
+    recoverGeneration = 0;
+    // The successful wardrobe cancel reached the native end-demo routine
+    // (0x3c4b84 inside 0x3c4aa0). Let it perform its own state cleanup.
+    OcoopFn<void (*)(void*)>(PatchOffsets::PlayerHakoniwaEndDemoPuppetable)(p1);
+    Logging.Log("[OCoop] CRAZYCAP post-equip cleanup still-in-state=%d", int(nerve(p1, stuck)));
+}
+static void ShopOpen(void* actor, uintptr_t caller) {
+    if (caller != (uintptr_t)exl::util::modules::GetTargetOffset(0x2d6abc)) return;
+    shopLayout = actor;
+    if (talkGeneration != players::sQuery.generation || talkPort < 0 ||
+        players::ControllerPort(1) != talkPort || players::ControllerPort(0) == talkPort) return;
+    shopPort.store(talkPort);
+    Logging.Log("[OCoop] CRAZYCAP shop input owner=P2 port=%d", talkPort);
+}
+static void ShopClose(void* actor) {
+    if (!actor || actor != shopLayout) return;
+    shopLayout = nullptr;
+    shopPort.store(-1);
+    talkPort = -1;
+}
+} // namespace crazycap
+#endif
+
 namespace wardrobe_trace {
 static std::atomic<bool> sEnabled{false};
 #if OCOOP_GAME == 130
@@ -4179,6 +4253,7 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
         wardrobe_trace::sGeneration.store(players::sQuery.generation, std::memory_order_relaxed);
         wardrobe_trace::sEnabled.store(ocoop::config::Get().wardrobeTrace, std::memory_order_relaxed);
 #if OCOOP_GAME == 130
+        crazycap::SceneStart();
         wardrobe_trace::ResetWatch();
         pylon::Reset();
 #endif
@@ -4204,12 +4279,15 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
             patch0001::sPiiCopy[i] = ((unsigned char*)pii)[i];
         patch0001::sActorInitInfo = aii;
         patch0001::sCaptureValid = true;
-        if (ocoop::config::Get().wardrobeTrace) {
+        if (ocoop::config::Get().wardrobeTrace || ocoop::config::Get().wardrobeInputExperiment) {
             const char* body = *(const char**)(pii + 0x18);
             const char* cap = *(const char**)(pii + 0x20);
             ocoop::wardrobe::Name b, h;
             const bool validBody = IsStrPtr((uintptr_t)body) && b.Assign(body);
             const bool validHat = IsStrPtr((uintptr_t)cap) && h.Assign(cap);
+#if OCOOP_GAME == 130
+            if (ocoop::config::Get().wardrobeInputExperiment) crazycap::Spawn(b, h);
+#endif
             Logging.Log("[OCoop] WARDROBE spawn generation=%u p1body=%s p1hat=%s",
                         players::sQuery.generation, validBody ? b.text : "UNKNOWN",
                         validHat ? h.text : "UNKNOWN");
@@ -5543,6 +5621,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             !IsPtr8((uintptr_t)partner))
             return;
 
+#if OCOOP_GAME == 130
+        if (selfIdx == 0 && partnerIdx == 1 && ocoop::config::Get().wardrobeInputExperiment)
+            crazycap::Control(self, partner);
+#endif
         wardrobe_trace::Control(self, selfIdx, partner, partnerIdx);
         auto& state = separationbubble::sPlayers[selfIdx];
         auto& partnerState = separationbubble::sPlayers[partnerIdx];
@@ -6625,9 +6707,18 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
             }
         }
 #endif
+#if OCOOP_GAME == 130
+        if (crazycap::p2Closet && wardrobe_trace::Caller(lr) == 0x482718) return false;
+#endif
         accepted = Orig(sceneObjHolder);
         if (accepted) wardrobe_trace::Input("decide", lr);
 #if OCOOP_GAME == 130
+        if (accepted && ocoop::config::Get().wardrobeInputExperiment &&
+            wardrobe_trace::Caller(lr) == 0x482718)
+        {
+            crazycap::equipType = crazycap::requestType;
+            crazycap::confirmedEquip.store(players::sQuery.generation);
+        }
         if (!accepted && wardrobe_trace::sMarkerTicks.load(std::memory_order_relaxed)) {
             const auto caller = wardrobe_trace::Caller(lr);
             if (caller && wardrobe_trace::Allow(wardrobe_trace::sMarkedQueries,
@@ -6719,10 +6810,25 @@ HOOK_DEFINE_TRAMPOLINE(Patch0050BalloonWait) {
             if (IsPtr8((uintptr_t)npc))
                 idx = patch0050::NearerPlayerIndex(npc, &d1, &d2);
         }
+#if OCOOP_GAME == 130
+        void* probe = nullptr;
+        const auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+        const unsigned gen = players::sQuery.generation;
+        if (idx == 1 && ocoop::config::Get().wardrobeInputExperiment)
+            probe = players::ActorAt(npc, 1);
+        const bool eligible = probe && !demo(probe);
+#endif
         {
             const players::QueryScope scope(players::sQuery, players::FrameFor(npc, idx));
             Orig(self);
         }
+#if OCOOP_GAME == 130
+        if (eligible && gen == players::sQuery.generation && players::ActorAt(npc, 1) == probe && demo(probe)) {
+            crazycap::talkPort = players::ControllerPort(1);
+            crazycap::talkGeneration = gen;
+            Logging.Log("[OCoop] CRAZYCAP accepted P2 conversation port=%d", crazycap::talkPort);
+        }
+#endif
         if (idx <= 0) return;
 
         if (patch0050::sLoggedPick < 20) {
@@ -6734,45 +6840,33 @@ HOOK_DEFINE_TRAMPOLINE(Patch0050BalloonWait) {
 };
 
 #if OCOOP_GAME == 130
-// Symbol map candidate: Closet::control, 68 bytes; shared request-icon helper,
-// 220 bytes. Require a direct B/BL edge in the running executable, not just
-// matching public symbols. If validation fails, leave the game unchanged.
-namespace wardrobe_closet {
-constexpr ptrdiff_t kControl = 0x24e62c;
-constexpr unsigned kControlSize = 68;
-constexpr ptrdiff_t kRequestIcon = 0x55b2fc;
-constexpr ptrdiff_t kTriggerA = 0x85c2e8;
-}
-HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
-    static void Callback(void* self) {
-        const auto& config = ocoop::config::Get();
-        if (!config.wardrobeInputExperiment || !patch0052::IsTwoPlayer() ||
-            !IsPtr8((uintptr_t)self) || !patch0049::AreBothPortsPresent()) {
-            Orig(self);
-            return;
+// Request-icon helper on the build-gated 1.4.1 image. Record a receiver
+// type only after native acceptance. Promote it to a closet only after
+// the wardrobe confirmation and an actual outfit change on scene rebuild.
+HOOK_DEFINE_TRAMPOLINE(WardrobeRequestIcon) {
+    static bool Callback(void* actor, const void* position, float radius) {
+        if (!ocoop::config::Get().wardrobeInputExperiment || !patch0052::IsTwoPlayer() ||
+            !IsPtr8((uintptr_t)actor)) return Orig(actor, position, radius);
+        const auto type = *static_cast<const uintptr_t*>(actor);
+        const bool p2 = type && type == crazycap::learnedCloset && patch0049::AreBothPortsPresent() &&
+                        patch0050::NearerPlayerIndex(actor, nullptr, nullptr) == 1;
+        bool accepted;
+        if (p2) {
+            const auto frame = players::FrameFor(actor, 1);
+            const players::QueryScope lookup(players::sQuery, frame);
+            const players::GenerationScope<bool> activation(wardrobe_trace::sClosetOpen,
+                                        players::sQuery.generation, frame.holder != nullptr);
+            accepted = Orig(actor, position, radius);
+        } else {
+            accepted = Orig(actor, position, radius);
         }
-        const int p1 = players::ControllerPort(0), p2 = players::ControllerPort(1);
-        if (p1 < 0 || p2 < 0 || p1 == p2) { Orig(self); return; }
-        auto pressed = OcoopFn<bool (*)(int)>(wardrobe_closet::kTriggerA);
-        const bool p1Press = pressed(p1), p2Press = pressed(p2);
-        if (p1Press || !p2Press) { Orig(self); return; }
-        float d1 = 0.0f, d2 = 0.0f;
-        const bool nearerP2 = patch0050::NearerPlayerIndex(self, &d1, &d2) == 1;
-        const auto frame = nearerP2 ? players::FrameFor(self, 1) : players::QueryFrame{};
-        if (!ocoop::wardrobe::SelectP2Open(config.wardrobeInputExperiment, true, p1Press,
-                                         p2Press, nearerP2, frame.holder != nullptr)) {
-            Orig(self);
-            return;
+        if (accepted) {
+            crazycap::requestType = type;
+            crazycap::p2Closet = p2;
+            Logging.Log("[OCoop] CRAZYCAP request accepted caller=0x%lx p2-scope=%d",
+                        (unsigned long)wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0)), p2);
         }
-        const unsigned generation = players::sQuery.generation;
-        const players::QueryScope lookup(players::sQuery, frame);
-        const players::GenerationScope<bool> activation(wardrobe_trace::sClosetOpen,
-                                                        players::sQuery.generation, true);
-        static unsigned logged = 0;
-        if (config.wardrobeTrace && logged++ < 24)
-            Logging.Log("[OCoop] WARDROBE closet P2 actor-scope generation=%u d1sq=%f d2sq=%f",
-                        generation, d1, d2);
-        Orig(self);
+        return accepted;
     }
     // Read-only discovery, executed once at startup on the build-gated
     // target. Report offsets/decoded control flow, not game binary contents.
@@ -6830,23 +6924,14 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
         }
     }
     static void InstallCandidate() {
-        const auto begin = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kControl);
-        const auto target = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kRequestIcon);
-        const auto button = (uintptr_t)exl::util::modules::GetTargetOffset(wardrobe_closet::kTriggerA);
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
         const auto& code = exl::util::GetMainModuleInfo().m_Text;
-        if (!code.InRange(begin) || !code.InRange(begin + wardrobe_closet::kControlSize - 4) ||
-            !code.InRange(target) || !code.InRange(button)) return;
-        const auto entry = *reinterpret_cast<const uint32_t*>(begin);
-        bool edge = false;
-        for (unsigned i = 0; i < wardrobe_closet::kControlSize; i += 4)
-            edge |= ocoop::wardrobe::BranchTargets(*reinterpret_cast<const uint32_t*>(begin + i),
-                                                 begin + i, target);
-        if (!edge || !players::CandidateDoorEntry(entry)) {
-            Logging.Log("[OCoop] WARDROBE closet candidate skipped edge=%d entry=0x%08x", edge, entry);
-            return;
-        }
-        WardrobeClosetControl::InstallAtOffset(wardrobe_closet::kControl);
-        Logging.Log("[OCoop] WARDROBE closet candidate installed (verified direct edge; opt-in)");
+        constexpr uintptr_t entry = 0x4ff990, decideCall = 0x4ffa2c;
+        if (!code.InRange(base + entry) || !code.InRange(base + decideCall) ||
+            !players::CandidateDoorEntry(*reinterpret_cast<const uint32_t*>(base + entry)) ||
+            !ocoop::wardrobe::BranchTargets(*reinterpret_cast<const uint32_t*>(base + decideCall),
+                base + decideCall, base + PatchOffsets::RsIsTriggerUiDecide)) return;
+        WardrobeRequestIcon::InstallAtOffset(entry);
     }
 };
 #endif
@@ -7134,14 +7219,45 @@ HOOK_DEFINE_INLINE(ReplaceCoopGuideText) {
 };
 
 #if OCOOP_GAME == 130
+// Only native pad readers and UI helpers inside a P2-owned shop receive
+// the owner's port. Actor input, pad enumeration and the mod's explicit
+// per-player lookups continue to use their original physical assignments.
+static int CrazyCapMenuPort(int native, uintptr_t lr) {
+    const int owner = crazycap::shopPort.load(std::memory_order_relaxed);
+    if (owner < 0 || native < 0) return native;
+    const auto caller = wardrobe_trace::Caller(lr);
+    const bool padReader = caller >= PatchOffsets::AlGetPlayerControllerPort + 0x40 &&
+                           caller < PatchOffsets::AlIsPadTriggerMinus + 0x40;
+    const bool uiReader = caller >= PatchOffsets::RsIsTriggerUiDecide &&
+                          caller <= PatchOffsets::RsGetUiRightStick + 0x100;
+    if (!(padReader || uiReader)) return native;
+    if (!OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected)(owner)) {
+        crazycap::shopPort.store(-1);
+        return native;
+    }
+    return owner;
+}
+HOOK_DEFINE_TRAMPOLINE(CrazyCapMainPort) {
+    static int Callback() {
+        return CrazyCapMenuPort(Orig(), (uintptr_t)__builtin_return_address(0));
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(CrazyCapOrderedPort) {
+    static int Callback(int order) {
+        const int native = Orig(order);
+        return order == 0 ? CrazyCapMenuPort(native, (uintptr_t)__builtin_return_address(0)) : native;
+    }
+};
 HOOK_DEFINE_TRAMPOLINE(WardrobeLayoutAppear) {
     static void Callback(void* actor) {
+        crazycap::ShopOpen(actor, (uintptr_t)__builtin_return_address(0));
         wardrobe_trace::Transition("appear", actor, (uintptr_t)__builtin_return_address(0));
         Orig(actor);
     }
 };
 HOOK_DEFINE_TRAMPOLINE(WardrobeLayoutKill) {
     static void Callback(void* actor) {
+        crazycap::ShopClose(actor);
         wardrobe_trace::Transition("kill", actor, (uintptr_t)__builtin_return_address(0));
         Orig(actor);
     }
@@ -7235,6 +7351,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     ocoop::diagnostics::Initialize();
     Logging.Log("[OCoop] init (OCoopMod, target 0100000000010000 " OCOOP_GAME_VERSION_STRING ")");
 #if OCOOP_GAME == 130
+    CrazyCapMainPort::InstallAtOffset(PatchOffsets::AlGetMainControllerPort);
+    CrazyCapOrderedPort::InstallAtOffset(PatchOffsets::AlGetPlayerControllerPort);
     WardrobeLayoutAppear::InstallAtOffset(PatchOffsets::LayoutActorAppear);
     WardrobeLayoutKill::InstallAtOffset(PatchOffsets::AlLayoutActorKill);
     ControllerGuideLayoutInit::InstallAtOffset(PatchOffsets::LayoutActorInit);
@@ -7563,7 +7681,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     Patch0050BalloonWait::InstallAtOffset(PatchOffsets::EventFlowNodeMessageBalloonExeWait);
 #if OCOOP_GAME == 130
     // V4's candidate failed on the actual 1.4.1 executable. Do not install it.
-    WardrobeClosetControl::DescribeExecutable();
+    WardrobeRequestIcon::DescribeExecutable();
+    WardrobeRequestIcon::InstallCandidate();
 #endif
     Patch0050TalkTextAnim::InstallAtOffset(PatchOffsets::TalkMessageExeTextAnim);
     Patch0050TalkIconWait::InstallAtOffset(PatchOffsets::TalkMessageExeIconWait);

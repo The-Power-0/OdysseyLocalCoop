@@ -1182,6 +1182,62 @@ static uintptr_t Caller(uintptr_t lr) {
     if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr)) return 0;
     return lr - (uintptr_t)exl::util::modules::GetTargetOffset(0);
 }
+#if OCOOP_GAME == 130
+// Compare identities only. Never dereference a cached actor. The loader can
+// initialize layouts while the main thread is sampling, so publish atomically.
+static const char* const kWatch[] = {"P1", "P2", "Closet", "ClosetHead", "ClosetBody",
+                                     "Shop", "ShopBG", "TalkMessageShop"};
+static constexpr unsigned kCount = sizeof(kWatch) / sizeof(kWatch[0]);
+static std::atomic<const void*> sWatch[kCount]{};
+static ocoop::wardrobe::TraceBudget<256, 4> sTransitions;
+static std::atomic<unsigned> sMarkerTicks{0};
+static ocoop::wardrobe::TraceBudget<96, 1> sMarkedQueries;
+static void ResetWatch() {
+    sMarkerTicks.store(0);
+    for (auto& ptr : sWatch) ptr.store(nullptr);
+    // Old budgets are keyed by generation. Clear under the same lock used by
+    // trace producers, once per stage while the player pair is being rebuilt.
+    while (sTraceLock.test_and_set(std::memory_order_acquire)) {}
+    sMarkedQueries.Reset();
+    sTransitions.Reset();
+    sDecides.Reset();
+    sSticks.Reset();
+    sTraceLock.clear(std::memory_order_release);
+}
+static void WatchLayout(const void* actor, const char* name) {
+    if (!sEnabled.load() || !actor || !name) return;
+    for (unsigned i = 2; i < kCount; ++i)
+        if (std::strcmp(kWatch[i], name) == 0) sWatch[i].store(actor);
+}
+static void Transition(const char* event, const void* actor, uintptr_t lr, const void* state = nullptr) {
+    if (!sEnabled.load(std::memory_order_relaxed) || !actor) return;
+    for (unsigned i = 0; i < kCount; ++i) {
+        if (sWatch[i].load(std::memory_order_relaxed) != actor) continue;
+        const auto caller = Caller(lr);
+        const auto raw = reinterpret_cast<uintptr_t>(state);
+        const auto& mod = exl::util::GetMainModuleInfo();
+        const auto offset = mod.m_Total.InRange(raw) ? raw - mod.m_Text.m_Start : 0;
+        if (caller && Allow(sTransitions, Key(event, caller) ^ offset ^ (std::uint64_t(i) << 56)))
+            Logging.Log("[OCoop] WARDROBE event=%s subject=%s caller=0x%lx state=0x%lx generation=%u",
+                        event, kWatch[i], (unsigned long)caller, (unsigned long)offset, sGeneration.load());
+        return;
+    }
+}
+static void Marker(void* self, int slot) {
+    sWatch[slot].store(self, std::memory_order_relaxed);
+    if (slot == 0 && sMarkerTicks.load()) --sMarkerTicks;
+    const int port = players::ControllerPort(slot);
+    if (port < 0 || !OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected)(port) ||
+        !OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadTriggerUp)(port)) return;
+    const float* pos = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans)(self);
+    while (sTraceLock.test_and_set(std::memory_order_acquire)) {}
+    sMarkedQueries.Reset();
+    sTraceLock.clear(std::memory_order_release);
+    sMarkerTicks.store(120);
+    if (pos) Logging.Log("[OCoop] WARDROBE marker=P%d port=%d generation=%u pos=(%.0f,%.0f,%.0f)",
+                         slot+1, port, sGeneration.load(), pos[0], pos[1], pos[2]);
+}
+#endif
 [[maybe_unused]] static void Layout(const char* archive, uintptr_t lr) {
     if (!sEnabled.load(std::memory_order_relaxed) || !archive) return;
     ocoop::wardrobe::Name name;
@@ -1229,6 +1285,9 @@ static void Control(void* self, int slot, void* partner, int partnerSlot) {
         counts[0] = counts[1] = samples = 0;
         lastDemo = 4;
     }
+#if OCOOP_GAME == 130
+    Marker(self, slot);
+#endif
     ++counts[slot];
     auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
     const unsigned bits = (demo(slot == 0 ? self : partner) ? 1u : 0u) |
@@ -4120,6 +4179,7 @@ HOOK_DEFINE_INLINE(Patch0001CaptureInitInfo) {
         wardrobe_trace::sGeneration.store(players::sQuery.generation, std::memory_order_relaxed);
         wardrobe_trace::sEnabled.store(ocoop::config::Get().wardrobeTrace, std::memory_order_relaxed);
 #if OCOOP_GAME == 130
+        wardrobe_trace::ResetWatch();
         pylon::Reset();
 #endif
 #if PATCH_0008_ENABLED
@@ -4643,7 +4703,17 @@ HOOK_DEFINE_TRAMPOLINE(Patch0016ForceLandIn2D) {
  * made no-ops (see PatchOffsets comment). */
 HOOK_DEFINE_TRAMPOLINE(Patch0017TryGetPlayerRedirect) {
     static void* Callback(const void* holder, int idx) {
-        return Orig(holder, players::Select(players::sQuery, holder, idx));
+        const int selected = players::Select(players::sQuery, holder, idx);
+#if OCOOP_GAME == 130
+        if (wardrobe_trace::sMarkerTicks.load(std::memory_order_relaxed)) {
+            const auto caller = wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0));
+            if (caller && wardrobe_trace::Allow(wardrobe_trace::sMarkedQueries,
+                    wardrobe_trace::Key("holder", caller) ^ (std::uint64_t(unsigned(selected)) << 32)))
+                Logging.Log("[OCoop] WARDROBE marked-query caller=0x%lx requested=%d selected=%d",
+                            (unsigned long)caller, idx, selected);
+        }
+#endif
+        return Orig(holder, selected);
     }
 };
 
@@ -4735,6 +4805,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonTraceCaptureEnd) {
 HOOK_DEFINE_TRAMPOLINE(Patch0053PylonTraceAbyss) {
     static void Callback(void* actor, const void* nerve) {
         const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+        wardrobe_trace::Transition("set-nerve", actor, caller, nerve);
         if (nerve == OcoopFn<const void*>(PatchOffsets::NrvPlayerActorHakoniwaAbyss) &&
             pylon::sAbyssTraceCount < 8 && patch0052::IsTwoPlayer() &&
             patch0009::IsP2(actor)) {
@@ -6556,6 +6627,14 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
 #endif
         accepted = Orig(sceneObjHolder);
         if (accepted) wardrobe_trace::Input("decide", lr);
+#if OCOOP_GAME == 130
+        if (!accepted && wardrobe_trace::sMarkerTicks.load(std::memory_order_relaxed)) {
+            const auto caller = wardrobe_trace::Caller(lr);
+            if (caller && wardrobe_trace::Allow(wardrobe_trace::sMarkedQueries,
+                    wardrobe_trace::Key("declined", caller)))
+                Logging.Log("[OCoop] WARDROBE marked-decide caller=0x%lx accepted=0", (unsigned long)caller);
+        }
+#endif
         return accepted;
     }
 };
@@ -6701,7 +6780,7 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
         using namespace ocoop::wardrobe;
         const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
         const auto& code = exl::util::GetMainModuleInfo().m_Text;
-        const uintptr_t returns[] = {0x4ffa30, 0x482718, 0x1cb26c};
+        const uintptr_t returns[] = {0x4ffa30, 0x482718, 0x1cb26c, 0x1e8e54, 0x1e8d70, 0x2d6728};
         Logging.Log("[OCoop] WARDROBE V5 executable discovery; V4 candidate retired");
         for (auto ret : returns) {
             const uintptr_t call = base + ret - 4;
@@ -6718,7 +6797,7 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeClosetControl) {
                 if (call < base + back || !code.InRange(call - back)) break;
                 const auto word = *reinterpret_cast<const uint32_t*>(call - back);
                 if (IsReturn(word)) break;
-                if (players::CandidateDoorEntry(word)) candidate = call - back;
+                if (players::CandidateDoorEntry(word)) { candidate = call - back; break; }
             }
             Logging.Log("[OCoop] WARDROBE MAP return=0x%lx frame-candidate=0x%lx",
                         (unsigned long)ret, (unsigned long)(candidate ? candidate - base : 0));
@@ -7054,10 +7133,28 @@ HOOK_DEFINE_INLINE(ReplaceCoopGuideText) {
     }
 };
 
+#if OCOOP_GAME == 130
+HOOK_DEFINE_TRAMPOLINE(WardrobeLayoutAppear) {
+    static void Callback(void* actor) {
+        wardrobe_trace::Transition("appear", actor, (uintptr_t)__builtin_return_address(0));
+        Orig(actor);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(WardrobeLayoutKill) {
+    static void Callback(void* actor) {
+        wardrobe_trace::Transition("kill", actor, (uintptr_t)__builtin_return_address(0));
+        Orig(actor);
+    }
+};
+#endif
+
 // Boot and TitleMenuScene each construct BootLoading. Hide the first copy
 // only, leaving the title background and both native state machines active.
 HOOK_DEFINE_TRAMPOLINE(ControllerGuideLayoutInit) {
     static void Callback(void* actor, const void* init, const char* archive, const char* suffix) {
+#if OCOOP_GAME == 130
+        wardrobe_trace::WatchLayout(actor, archive);
+#endif
         wardrobe_trace::Layout(archive, (uintptr_t)__builtin_return_address(0));
         if (archive && std::strcmp(archive, "ControllerGuideMulti") == 0) {
             guide::LayoutMessages messages;
@@ -7138,6 +7235,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     ocoop::diagnostics::Initialize();
     Logging.Log("[OCoop] init (OCoopMod, target 0100000000010000 " OCOOP_GAME_VERSION_STRING ")");
 #if OCOOP_GAME == 130
+    WardrobeLayoutAppear::InstallAtOffset(PatchOffsets::LayoutActorAppear);
+    WardrobeLayoutKill::InstallAtOffset(PatchOffsets::AlLayoutActorKill);
     ControllerGuideLayoutInit::InstallAtOffset(PatchOffsets::LayoutActorInit);
     ReplaceCoopGuideText::InstallAtOffset(PatchOffsets::LayoutResolvedMessageLength);
 #endif

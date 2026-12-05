@@ -152,3 +152,24 @@ argument setup, field accesses, and candidate references to item/save keys.
 It accepts only the tested build ID prefix and verified call edges. No game
 launch or save access is required. Treat report candidates as observations
 to validate before connecting inventory or P2 confirm.
+
+## P2 equipment on the 1.4.1 test branch
+
+The verified executable identifies separate owned-hat and owned-clothing lists.
+In two-player mode the mod grants missing Luigi pieces and checks each through
+the native ownership predicate. The closet reads P2's equipped names at its four
+selection call sites. P2 closet confirms store the selected pair under the
+active save identity. The two shop wear paths retain the other equipped piece
+when only one changes. P2 spawn loads the latest valid equipment record and
+checks both names against the current inventory. Native purchases still handle
+currency and inventory. Two alternating files in the game's save archive carry
+P2 equipment across scene rebuilds and normal game saves.
+
+Use the test profile and open the closet as P2 first. Check which hat and
+body have the equipped marker before moving the cursor. Equip the Captain
+hat with the Luigi body, check both players' models and movement after the
+reload, then reopen each player's closet. If buying a wearable, check the coin
+balance and verify the chosen player's appearance after selecting wear now.
+Save normally and reload the same slot in this emulator session. The Ryujinx
+log records the starter check, P2 preview names, equip verification and loaded
+revision.

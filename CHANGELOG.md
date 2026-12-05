@@ -2,6 +2,11 @@
 
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
+## v0.1.0-alpha.10 — Two-player Crazy Cap
+
+- Added player-owned shop and wardrobe controls, the Luigi starter outfit, and independent P2 equipment and previews.
+- Moved new P2 wardrobe records to the emulated SD card. Repeated outfit changes and persistence passed the Ryujinx retest.
+
 ## v0.1.0-alpha.9 — Ownership Core
 
 - Centralized player, controller, cap and capture identity; added scene-generation safety for interaction, pickup and recovery contexts.

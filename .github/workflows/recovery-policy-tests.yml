@@ -21,3 +21,11 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/player_health_test.cpp -o /tmp/ocoop-health-test
           /tmp/ocoop-health-test
+      - name: Compile and run player ownership regression tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/player_ownership_test.cpp -o /tmp/ocoop-ownership-test
+          /tmp/ocoop-ownership-test
+      - name: Compile and run Crazy Cap wardrobe policy tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/wardrobe_policy_test.cpp -o /tmp/ocoop-wardrobe-test
+          /tmp/ocoop-wardrobe-test

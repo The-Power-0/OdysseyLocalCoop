@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>OdysseyTogether · Crazy Cap inspector</title>
+<style>
+:root{font:17px/1.55 system-ui,sans-serif;color:#20212a;background:#f6f4ef}main{max-width:620px;margin:10vh auto;padding:28px}h1{font-size:2rem;line-height:1.15}label{display:block;font-weight:650;margin-top:2rem}input{margin:8px 0}button{padding:.7rem 1rem;color:white;background:#56396c;border:0;border-radius:5px;font:inherit;cursor:pointer}button:disabled{background:#75717b;cursor:default}output{display:block;margin:1rem 0}
+</style>
+<main><h1>Crazy Cap wardrobe inspector</h1><p>Select the <b>main</b> file from the updated Super Mario Odyssey ExeFS. The inspection runs on this computer. The report contains build and code-location metadata.</p>
+<label for="mainFile">SMO 1.4.1 executable</label><input type="file" id="mainFile">
+<output id="status" role="status">Waiting for a file.</output><button type="button" id="save" disabled>Save wardrobe report</button></main>
+<script>
+"use strict";
+const hex = value => "0x" + value.toString(16);
+const build = "b424be150a8e7d78701cbe7a439d9ebf";
+function fail(message) { throw new Error(message); }
+function lz4(src, size) {
+  const out = new Uint8Array(size);
+  let i = 0, o = 0;
+  function length(n) {
+    if (n === 15) {
+      let extension;
+      do {
+        if (i >= src.length) fail("Truncated compressed section.");
+        extension = src[i++]; n += extension;
+      } while (extension === 255);
+    }
+    return n;
+  }
+  while (i < src.length) {
+    const token = src[i++], literals = length(token >>> 4);
+    if (literals > src.length-i || literals > size-o) fail("Invalid literal length.");
+    out.set(src.subarray(i,i+literals),o); i += literals; o += literals;
+    if (i === src.length) break;
+    if (i+2 > src.length) fail("Truncated match offset.");
+    const back = src[i] + 256*src[i+1]; i += 2;
+    const count = length(token & 15)+4;
+    if (!back || back > o || count > size-o) fail("Invalid match length or offset.");
+    for (let j=0;j<count;j++,o++) out[o] = out[o-back];
+  }
+  if (o !== size) fail("Incomplete decompression.");
+  return out;
+}
+function inspect(bytes) {
+  if (bytes.length < 256 || String.fromCharCode(...bytes.subarray(0,4)) !== "NSO0")
+    fail("Select the extracted file named main, from the ExeFS folder.");
+  const id = Array.from(bytes.subarray(64,80), n=>n.toString(16).padStart(2,"0")).join("");
+  if (id !== build) fail("Build ID mismatch. Select main with the 1.4.1 title update active.");
+  const header = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const h = offset => header.getUint32(offset,true);
+  function segment(index) {
+    const at = 16+16*index, start=h(at), base=h(at+4), size=h(at+8);
+    const packed = !!(h(12) & (1<<index)), length = packed ? h(96+4*index) : size;
+    if (!size || size>96*1024*1024 || length>bytes.length-start || start<256 || base+size>0x10000000)
+      fail("Invalid NSO section bounds.");
+    const input=bytes.subarray(start,start+length);
+    return {base, bytes:packed?lz4(input,size):input};
+  }
+  const code=segment(0), ro=segment(1);
+  const view=new DataView(code.bytes.buffer,code.bytes.byteOffset,code.bytes.byteLength);
+  const end=code.base+view.byteLength;
+  const inside=pc=>pc>=code.base && pc+4<=end && !(pc%4);
+  function word(pc) { if(!inside(pc)) fail("Truncated text section."); return view.getUint32(pc-code.base,true); }
+  const sign=(v,bits)=>v>=2**(bits-1)?v-2**bits:v;
+  const isCall=w=>w>>>26===37;
+  const isJump=w=>w>>>26===5;
+  const target=(w,pc)=>pc+4*sign(w&0x3ffffff,26);
+  function pcAddress(w,pc) {
+    const imm=sign(((w>>>5&0x7ffff)*4)+(w>>>29&3),21);
+    return w>>>31 ? Math.floor(pc/4096)*4096+imm*4096 : pc+imm;
+  }
+  // Verify anchored native call edges independently of the header.
+  for (const [pc,dest] of [[0x482714,0x51d1e0],[0x482730,0x4d7080],[0x482748,0x4d70b0]]) {
+    const w=word(pc);
+    if (!isCall(w)||target(w,pc)!==dest) fail("The text does not match the tested wardrobe build.");
+  }
+  const rows=["OdysseyTogether wardrobe report v1","build "+id];
+  const knownKeys=["ItemCap","ItemCloth","CurrentCapName","CurrentCostumeName","CurrentClothName",
+                   "CapList","ClothList","CostumeList","MarioColorLuigi","cloth_change_event"];
+  const literals=new Map(), pages=new Set();
+  for (const key of knownKeys) {
+    const found=[];
+    for(let i=ro.bytes.indexOf(key.charCodeAt(0));i>=0;i=ro.bytes.indexOf(key.charCodeAt(0),i+1)) {
+      if (ro.bytes[i+key.length]!==0) continue;
+      let j=1; while (j<key.length && ro.bytes[i+j]===key.charCodeAt(j)) j++;
+      if (j!==key.length) continue;
+      const addr=ro.base+i;
+      literals.set(addr,key); pages.add(Math.floor(addr/4096)*4096); found.push(hex(addr));
+    }
+    rows.push("key "+key+" "+(found.join(" ")||"absent"));
+  }
+  const ranges=[];
+  function range(label,first,last) { ranges.push({label,first,last}); }
+  range("wardrobe confirm and selected item arguments",0x482680,0x482810);
+  for(const fn of [0x4d7080,0x4d70b0,0x4d6960,0x4d6890,0x481870,0x3fa3e0])
+    range("native callee "+hex(fn),fn,fn+0x120);
+  const seenXref=new Set();
+  function xref(addr,pc) {
+    const key=literals.get(addr);
+    if (!key || seenXref.has(pc)) return;
+    seenXref.add(pc); rows.push("reference "+key+" "+hex(pc));
+    range(key,pc-0x48,pc+0x64);
+  }
+  for(let pc=code.base;pc+4<=end;pc+=4) {
+    const w=word(pc);
+    if ((w>>>24 & 0x1f)!==0x10) continue; // ADR or ADRP
+    const addr=pcAddress(w,pc);
+    if (!(w>>>31)) { xref(addr,pc); continue; }
+    if (!pages.has(addr)) continue;
+    const reg=w&31;
+    for(let d=4;d<=48&&inside(pc+d);d+=4) {
+      const ins=word(pc+d);
+      if(ins>>>22===0x244 && ((ins>>>5)&31)===reg) xref(addr+(ins>>>10&4095),pc+d);
+      if (isJump(ins)||ins===0xd65f03c0||((ins&31)===reg && (ins>>>24&31)===16)) break;
+    }
+  }
+  function note(w,pc) {
+    const rd=w&31, rn=w>>>5&31;
+    if(isCall(w)||isJump(w)) return (isCall(w)?"call ":"branch ")+hex(target(w,pc));
+    if((w>>>24&31)===16) return "address r"+rd+" "+hex(pcAddress(w,pc));
+    if((w>>>24&31)===17) return (w&0x40000000?"sub":"add")+" r"+rd+" r"+rn+" "+hex((w>>>10&4095)*(w&0x400000?4096:1));
+    if((w>>>24&0x3b)===0x39) {
+      const scale=2**(w>>>30); return ((w>>>22&3)?"load":"store")+" r"+rd+" [r"+rn+"+"+hex((w>>>10&4095)*scale)+"] width="+scale;
+    }
+    if ((w>>>21&0x7ff)===0x550 && rn===31 && (w>>>10&63)===0) return "move r"+rd+" r"+(w>>>16&31);
+    if ((w>>>24&0x7e)===0x34) return "zero-test r"+rd+" target="+hex(pc+4*sign(w>>>5&0x7ffff,19));
+    if (w>>>24===0x54) return "condition "+(w&15)+" target="+hex(pc+4*sign(w>>>5&0x7ffff,19));
+    if ((w>>>24&0x7e)===0x36) return "bit-test r"+rd+" target="+hex(pc+4*sign(w>>>5&0x3fff,14));
+    if (((w & 0xfffffc1f)>>>0)===0xd65f0000) return "return";
+    if ((w>>>23&0x3f)===0x25) return "immediate r"+rd+" "+hex((w>>>5&0xffff)*2**(16*(w>>>21&3)));
+    if ((w>>>25&0x1d)===0x14 && !(w&0x04000000)) {
+      const scale=(w>>>31)?8:4;
+      return ((w>>>22&1)?"pair load":"pair store")+" r"+rd+",r"+(w>>>10&31)+" [r"+rn+"] offset="+sign(w>>>15&127,7)*scale;
+    }
+    if (((w & 0xfffffc1f)>>>0)===0xd63f0000) return "indirect call r"+rn;
+    return "";
+  }
+  // Include callers of both putative getters and direct children of the
+  // equip handlers. These are observations, not executable patch addresses.
+  const tracked=new Set([0x4d7080,0x4d70b0,0x4d6960,0x4d6890]);
+  for(let pc=code.base;pc+4<=end;pc+=4) {
+    const w=word(pc); if(!isCall(w)) continue;
+    const fn=target(w,pc);
+    if(tracked.has(fn)) {
+      rows.push("caller "+hex(fn)+" "+hex(pc));
+      if (pc>=0x47c000 && pc<0x484000) range("wardrobe caller",pc-32,pc+36);
+    }
+  }
+  for(const fn of tracked) {
+    for(let pc=fn;pc<fn+0x100&&inside(pc);pc+=4) {
+      const w=word(pc);
+      if(isCall(w)||isJump(w)) {
+        const dest=target(w,pc);
+        if(inside(dest)) range("direct child "+hex(dest),dest,dest+0xa0);
+      }
+      if(w===0xd65f03c0||isJump(w)) break;
+    }
+  }
+  const printed=new Set();
+  for(const {label,first,last} of ranges) {
+    const lines=[];
+    for(let pc=first;pc<last;pc+=4) {
+      if(!inside(pc)||printed.has(pc)) continue;
+      printed.add(pc); const msg=note(word(pc),pc);
+      if(msg) lines.push(hex(pc)+" "+msg);
+    }
+    if(lines.length) rows.push("",label,...lines);
+  }
+  return rows.join("\n")+"\n";
+}
+let report;
+const input=document.getElementById("mainFile"),statusText=document.getElementById("status"),save=document.getElementById("save");
+input.onchange=async()=>{
+  report=null;save.disabled=true;
+  const file=input.files[0]; if(!file) return;
+  input.disabled=true;
+  try {
+    if(file.size>160*1024*1024) fail("Select the ExeFS main file.");
+    statusText.textContent="Inspecting the local executable…";
+    report=inspect(new Uint8Array(await file.arrayBuffer()));
+    statusText.textContent="Report ready. Save it and attach it to the conversation.";
+    save.disabled=false;
+  } catch(e) { statusText.textContent=e.message; }
+  finally {input.disabled=false;}
+};
+save.onclick=()=>{
+  if(!report) return;
+  const url=URL.createObjectURL(new Blob([report],{type:"text/plain"}));
+  const link=document.createElement("a");link.href=url;link.download="CrazyCap-wardrobe-report.txt";link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+</script></html>

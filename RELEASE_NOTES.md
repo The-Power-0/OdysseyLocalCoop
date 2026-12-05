@@ -1,11 +1,7 @@
-## Ownership Core
+## Two-player Crazy Cap for Super Mario Odyssey 1.4.1
 
-- Centralized player, controller, Cappy and capture ownership across gameplay systems.
-- Added scene-generation checks to prevent stale ownership during transitions, recovery, health pickups and capture demos.
-- Separated Moon and capture event attribution from native player-query redirection.
-- Added experimental P2 door routing for 1.4.1, disabled by default.
-- Added opt-in boss and cinematic ownership diagnostics.
+Either player can open Crazy Cap and control the menu with their own controller. P2 starts with the Luigi hat and outfit and can mix owned hats and outfits independently through the wardrobe or the shop’s Wear now option.
 
-**Validation:** automated build and regression checks passed on the development source. Native gameplay validation is still pending; boss-specific cinematic control is not fixed. Enable `experimental.door_ownership=1` and `debug.story_ownership=1` in the mod's settings only on a backed-up test save.
+The mod stores new P2 equipment records on the emulated SD card to keep wardrobe writes separate from Odyssey’s save commits. Existing wardrobe records in the game save are still readable. Include the OCoopCloset files from the SD card when transferring this mod’s P2 equipment to another installation.
 
-[Installation and compatibility](https://github.com/The-Power-0/OdysseyLocalCoop#installation) · [PR #63](https://github.com/The-Power-0/OdysseyLocalCoop/pull/63)
+Install the packaged OdysseyTogether folder with both exefs and romfs. Local gameplay checks passed for wardrobe previews, independent equipment, purchases and reloads on the preceding build. This candidate addresses the subsequent repeat-save crash. Confirm two consecutive P2 hat changes and reload the same save before promoting the candidate to a release.

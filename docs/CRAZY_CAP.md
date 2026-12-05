@@ -104,3 +104,33 @@ Use a test save. First equip a different owned hat as P1; check movement and
 camera after reload. Next try opening the wardrobe as P2 while P1 stands
 away, then cancel. Finally have P2 open the shop, try navigating with each
 pad separately, and cancel. No marker presses or purchases are needed.
+
+## December 4, 21:59 Ryujinx run
+
+P1 regained control after a wardrobe equip and the native cleanup reported
+`still-in-state=0`. P2 got the prompt, opened the wardrobe and saw P1's
+menu. P2 could start the clerk conversation; P1 still had to operate the
+item list. The shop opened without an ownership event. Frame rate was
+outside this test's scope.
+
+The next candidate samples both physical A buttons at the observed native
+conversation-start event, with a one-tick grace period. The SMO 1.3.0 port
+of SMO Practice identifies al::isPadTriggerA at 0x5cfbd0. A P2-only press
+binds P2 for shop confirmation and navigation. A simultaneous press keeps
+the native default. The confirmed closet-control caller (0x220d18) can
+identify the closet on the first visit.
+
+The starter grant runs once per stage with both player actors present. It
+requires one matching native family of cap/body/sticker/gift ownership
+queries, a current save, the expected equipped strings, two independent
+inventory arrays and agreement with the native membership check. It fills
+only missing MarioColorLuigi pieces and verifies both. If validation fails,
+the log reports the unresolved mapping or stage check. Native equipment
+reads can supply Luigi for a P2 preview only when both getter fields and
+both owned pieces verify. Independent P2 equip remains disabled.
+
+For acceptance use a backed-up save with the Luigi pieces still locked.
+Before any P1 equip, try P2 wardrobe, check both pieces and preview, then
+cancel. Check P1's equipped items. Let P2 open the shop; try P1 input
+alone, then P2 navigation and cancel. Compare the coin balance, and after
+a normal save and reload check that both pieces remain owned.

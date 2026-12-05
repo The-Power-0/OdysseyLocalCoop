@@ -1,9 +1,32 @@
 #include "program/wardrobe_policy.hpp"
+#include "program/wardrobe_inventory.hpp"
+#include <array>
 #include <cassert>
 #include <cstring>
 using namespace ocoop::wardrobe;
 
 int main() {
+    std::array<uint32_t, 64> code{};
+    auto family = [&](unsigned start, unsigned reg) {
+        const unsigned fields[] = {0x708, 0x700, 0x710, 0x718};
+        for (auto field : fields) {
+            code[start++] = 0xf9401000u | reg;
+            code[start++] = 0xf9400002u | (reg << 5) | ((field/8) << 10);
+            if (reg) code[start++] = 0xaa0003e0u | (reg << 16);
+            code[start] = 0x14000000u | (63-start);
+            ++start;
+        }
+    };
+    auto resolve = [&] { return FindOwnedLists(code.data(), code.size(), 0x1000, 0x20); };
+    family(0, 0);
+    assert(resolve().cap == 0x700 && resolve().body == 0x708 && resolve().membership == 0x10fc);
+    assert(!FindOwnedLists(code.data(), 11, 0x1000, 0x20).membership);
+    family(16, 8);
+    assert(!resolve().membership);
+    code[2] = 0;
+    assert(resolve().cap == 0x700);
+    code[31] ^= 1;
+    assert(!resolve().membership);
     Outfit p1{}, p2{};
     assert(p1.body.Assign("Mario") && p1.hat.Assign("Mario"));
     assert(p2.body.Assign("MarioColorLuigi") && p2.hat.Assign("MarioColorLuigi"));

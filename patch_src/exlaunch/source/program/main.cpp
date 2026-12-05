@@ -1222,7 +1222,9 @@ struct InventoryPart {
 };
 static bool InspectPart(uintptr_t array, uintptr_t type, const char* equipped, InventoryPart& part) {
     if (!Writable(array, 64*kStringStride)) return false;
-    bool hasEquipped = false;
+    // The closet seeds its first Mario row before applying its owned-item
+    // predicates to the remaining catalog. Early saves can omit that row.
+    bool hasEquipped = std::strcmp(equipped, "Mario") == 0;
     for (unsigned i = 0; i < 64; ++i) {
         const auto object = array + i*kStringStride;
         const auto name = StringData(object, type);
@@ -1234,7 +1236,8 @@ static bool InspectPart(uintptr_t array, uintptr_t type, const char* equipped, I
     return hasEquipped && (part.owned || part.empty);
 }
 static bool Owns(uintptr_t list, const char* name) {
-    if (!list || !name) return false;
+    if (!list || !name || !*name) return false;
+    if (std::strcmp(name, "Mario") == 0) return true;
     for (unsigned i = 0; i < 64; ++i) {
         const auto entry = StringData(list + i*kStringStride, stringType);
         if (entry && !std::strcmp(entry, name)) return true;
@@ -1325,8 +1328,8 @@ static void EnsureStarter(void* actor) {
     if (!main.m_Data.InRange(type) && !main.m_Rodata.InRange(type)) return skip("equipment type");
     const char* body = StringData(file + current, type);
     const char* hat = StringData(file + current + kStringStride, type);
-    if (!body || !hat || !oldBody.Present() || !oldHat.Present() ||
-        std::strcmp(body, oldBody.text) || std::strcmp(hat, oldHat.text)) return skip("equipped names");
+    ocoop::wardrobe::Name bodyName, hatName;
+    if (!bodyName.Assign(body) || !hatName.Assign(hat)) return skip("equipped names");
     const auto caps = *reinterpret_cast<const uintptr_t*>(file + capField);
     const auto clothes = *reinterpret_cast<const uintptr_t*>(file + 0x700);
     InventoryPart cap, cloth;

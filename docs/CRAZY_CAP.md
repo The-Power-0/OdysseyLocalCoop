@@ -134,3 +134,21 @@ Before any P1 equip, try P2 wardrobe, check both pieces and preview, then
 cancel. Check P1's equipped items. Let P2 open the shop; try P1 input
 alone, then P2 navigation and cancel. Compare the coin balance, and after
 a normal save and reload check that both pieces remain owned.
+
+## 22:16 gameplay result and offline wardrobe inspection
+
+With build 00bac97, both players independently passed shop open, navigate
+and cancel. The non-initiating controller had no control. P2 also opened,
+navigated and canceled the wardrobe. The available equipment was Mario
+and the Captain hat, with Mario marked equipped. The separate P2 confirm
+guard remained active. At boot both inventory field offsets were zero.
+The grant skipped before touching inventory and the preview hooks were
+not installed. Record the inventory matcher as a failed hypothesis on
+this executable. Keep the two-player shop routing as a passing regression.
+
+Open scripts/CrazyCap-Inspect.html in a local browser and select the updated
+ExeFS main. The report describes the observed wardrobe callsites, callers,
+argument setup, field accesses, and candidate references to item/save keys.
+It accepts only the tested build ID prefix and verified call edges. No game
+launch or save access is required. Treat report candidates as observations
+to validate before connecting inventory or P2 confirm.

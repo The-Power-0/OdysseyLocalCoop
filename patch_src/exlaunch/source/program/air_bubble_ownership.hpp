@@ -1,49 +1,61 @@
 #pragma once
-#include "program/player_ownership.hpp"
+#include "program/player_context.hpp"
 #include <cstddef>
 
 namespace ocoop::air_bubble {
 
-// The bubble's native collect animation awards oxygen on a later update.
-// Keep only its identity and the accepted slot, never a player/sensor pointer.
+// The deferred award retains only the item key and a value-only context.
 template<std::size_t Capacity>
 class PendingPickups {
     static_assert(Capacity > 0);
     struct Entry {
         const void* item = nullptr;
-        int slot = ownership::kUnknown;
-        unsigned generation = 0;
+        context::PlayerContext collector{};
     };
     Entry entries_[Capacity]{};
 
 public:
     void Forget(const void* item, unsigned generation) {
         for (auto& entry : entries_)
-            if (entry.item == item && entry.generation == generation)
+            if (item && entry.item == item && entry.collector.generation == generation)
                 entry = {};
     }
 
-    bool Remember(const void* item, int slot, unsigned generation) {
-        if (!item || !ownership::ValidSlot(slot)) return false;
-        Forget(item, generation);
+    bool Remember(const void* item, context::PlayerContext collector) {
+        if (!item || !ownership::ValidSlot(collector.owner.slot)) return false;
+        Forget(item, collector.generation);
         for (auto& entry : entries_) {
-            if (!entry.item || entry.generation != generation) {
-                entry = {item, slot, generation};
+            if (!entry.item || entry.collector.generation != collector.generation) {
+                entry = {item, collector};
                 return true;
             }
         }
         return false;
     }
+    bool Remember(const void* item, int slot, unsigned generation) {
+        return Remember(item, {ownership::DirectOwner(slot), generation});
+    }
 
-    int Take(const void* item, unsigned generation) {
+    context::PlayerContext TakeContext(const void* item, unsigned generation) {
         for (auto& entry : entries_) {
-            if (entry.item == item && entry.generation == generation) {
-                const int slot = entry.slot;
+            if (item && entry.item == item && entry.collector.generation == generation) {
+                const auto collector = entry.collector;
                 entry = {};
-                return slot;
+                return collector;
             }
         }
-        return ownership::kUnknown;
+        // An outstanding old-scene award must remain stale even if the
+        // actor address is reused and the new scene is solo.
+        for (auto& entry : entries_)
+            if (item && entry.item == item) {
+                const auto collector = entry.collector;
+                entry = {};
+                return collector;
+            }
+        return {{}, generation};
+    }
+    int Take(const void* item, unsigned generation) {
+        return TakeContext(item, generation).Slot(generation);
     }
 };
 

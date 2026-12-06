@@ -33,3 +33,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/air_bubble_ownership_test.cpp -o /tmp/ocoop-air-bubble-test
           /tmp/ocoop-air-bubble-test
+      - name: Compile and run centralized player context regression tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/player_context_test.cpp -o /tmp/ocoop-player-context-test
+          /tmp/ocoop-player-context-test

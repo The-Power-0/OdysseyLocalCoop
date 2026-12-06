@@ -4,6 +4,9 @@
 // Game-specific rendering, controllers and actions live in main.cpp.
 namespace ocoop::p0lab {
 
+constexpr unsigned kContextCheck = 4;
+constexpr unsigned kMenuCount = kContextCheck + 1;
+
 enum class Command { Next, Confirm, Toggle };
 struct Menu {
     unsigned selected = 0;
@@ -21,7 +24,7 @@ inline Result Apply(Menu& menu, Command command) {
     if (!menu.visible)
         return {false, false};
     if (command == Command::Next) {
-        menu.selected = (menu.selected + 1) % 4;
+        menu.selected = (menu.selected + 1) % kMenuCount;
         menu.armed = false;
         return {true, false};
     }

@@ -7,6 +7,7 @@
 #include "program/p0_test_lab.hpp"
 #include "program/player_health.hpp"
 #include "program/player_ownership.hpp"
+#include "program/player_context.hpp"
 #include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
 #include "program/wardrobe_journal.hpp"
@@ -1060,9 +1061,30 @@ static void* ActorFromHolder(const void* holder, int slot) {
     void* actor = lookup(holder, slot);
     return generation == sQuery.generation && IsPtr8((uintptr_t)actor) ? actor : nullptr;
 }
+using ocoop::context::PlayerContext;
+static PlayerContext ActorContext(const void* anchor, const void* actor, int count = 2) {
+    const unsigned generation = sQuery.generation;
+    return ocoop::context::ResolveContext(sQuery.generation, [&] {
+        if (!IsPtr8((uintptr_t)actor)) return Owner{};
+        return DirectOwner(ResolveSlot(actor, count, [anchor, generation](int slot) {
+            return generation == sQuery.generation ? ActorAt(anchor, slot) : nullptr;
+        }));
+    });
+}
 static int SlotOf(const void* anchor, const void* actor, int count = 2) {
-    if (!IsPtr8((uintptr_t)actor)) return kUnknown;
-    return ResolveSlot(actor, count, [anchor](int slot) { return ActorAt(anchor, slot); });
+    return ActorContext(anchor, actor, count).Slot(sQuery.generation);
+}
+// Bounded trace, independent of existing story diagnostics. No raw pointers.
+static void TraceContext(const char* path, PlayerContext context, ocoop::context::Effect effect) {
+    if (!ocoop::config::Get().debugMenuEnabled && !ocoop::config::Get().storyOwnershipTrace) return;
+    static unsigned counts[4]{};
+    const unsigned index = std::strcmp(path, "damage") == 0 ? 0 :
+        std::strcmp(path, "heart") == 0 ? 1 : std::strcmp(path, "oxygen") == 0 ? 2 : 3;
+    if (counts[index] >= 64) return;
+    ++counts[index];
+    Logging.Log("[OCoop] CONTEXT path=%s slot=%d source=%u generation=%u current=%u effect=%u",
+                path, context.owner.slot, static_cast<unsigned>(context.owner.source),
+                context.generation, sQuery.generation, static_cast<unsigned>(effect));
 }
 static int SenderSlot(const void* anchor, const void* sensor, int count = 2,
                       bool requirePlayerSensor = false) {
@@ -1089,13 +1111,16 @@ static ActorIdentity IdentityAt(const void* anchor, int slot) {
     }
     return id;
 }
-static Owner RelatedSender(const void* anchor, const void* sensor) {
-    if (!IsPtr8((uintptr_t)anchor) || !IsPtr8((uintptr_t)sensor)) return {};
-    const auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
-    const void* host = hostOf(sensor);
-    if (!IsPtr8((uintptr_t)host)) return {};
-    return ResolveRelated(host, 2, [anchor](int slot) {
-        return IdentityAt(anchor, slot);
+static PlayerContext SenderContext(const void* anchor, const void* sensor) {
+    const unsigned generation = sQuery.generation;
+    return ocoop::context::ResolveContext(sQuery.generation, [&] {
+        if (!IsPtr8((uintptr_t)anchor) || !IsPtr8((uintptr_t)sensor)) return Owner{};
+        const auto hostOf = OcoopFn<void* (*)(const void*)>(PatchOffsets::AlGetSensorHost);
+        const void* host = hostOf(sensor);
+        if (!IsPtr8((uintptr_t)host)) return Owner{};
+        return ResolveRelated(host, 2, [anchor, generation](int slot) {
+            return generation == sQuery.generation ? IdentityAt(anchor, slot) : ActorIdentity{};
+        });
     });
 }
 #endif
@@ -3771,13 +3796,13 @@ namespace patch0009 {
     static bool IsP2(void* actor) {
         if (!IsPtr8((uintptr_t)actor))
             return false;
-        return players::ActorAt(actor, 1) == actor;
+        return players::ActorContext(actor, actor).Slot(players::sQuery.generation) == 1;
     }
 
     static bool IsP1(void* actor) {
         if (!IsPtr8((uintptr_t)actor))
             return false;
-        return players::ActorAt(actor, 0) == actor;
+        return players::ActorContext(actor, actor).Slot(players::sQuery.generation) == 0;
     }
 
     static bool IsTerminalPartner(void* actor) {
@@ -4061,7 +4086,12 @@ namespace patch0009 {
         if (!IsPtr8(self))
             return false;
         void* actor = *(void**)self;
-        if (!IsP2(actor))
+        const auto context = players::ActorContext(actor, actor);
+        const auto effect = ocoop::context::Personal(context, players::sQuery.generation);
+        players::TraceContext("damage", context, effect);
+        if (effect == ocoop::context::Effect::Skip)
+            return true; // native callback belongs to a retired scene
+        if (effect != ocoop::context::Effect::PrivateP2)
             return false;
 
         *(unsigned char*)(self + 0x10) = 1;
@@ -4140,8 +4170,7 @@ static bool IsEligibleAnchor(const void* partner) {
 #endif
 
 namespace players {
-static Availability Status(const void* anchor, int slot) {
-    void* actor = ActorAt(anchor, slot);
+static Availability ActorStatus(const void* actor, int slot) {
     if (!actor) return Availability::Missing;
     bool initialized = true;
     bool down = OcoopFn<bool (*)(const void*)>(PatchOffsets::ActorIsDead)(actor);
@@ -4154,6 +4183,9 @@ static Availability Status(const void* anchor, int slot) {
     }
 #endif
     return Classify(true, initialized, down);
+}
+static Availability Status(const void* anchor, int slot) {
+    return ActorStatus(ActorAt(anchor, slot), slot);
 }
 static const char* StatusName(Availability state) {
     switch (state) {
@@ -4181,15 +4213,17 @@ HOOK_DEFINE_TRAMPOLINE(Receive) {
         if (!IsPtr8((uintptr_t)bubble) || IsCollecting(bubble))
             return Orig(bubble, msg, other, self);
 
-        const unsigned generation = players::sQuery.generation;
+        const auto context = players::SenderContext(bubble, other);
+        const unsigned generation = context.generation;
+        if (generation != players::sQuery.generation) return false;
         // Reused bubble actors must not retain a collector from a previous spawn.
         sPending.Forget(bubble, generation);
         const bool accepted = Orig(bubble, msg, other, self);
         // The native message handler only changes nerve. Both collection
         // nerves invoke the refill helper on a subsequent frame.
         if (generation == players::sQuery.generation && IsCollecting(bubble)) {
-            const auto owner = players::RelatedSender(bubble, other);
-            if (sPending.Remember(bubble, owner.slot, generation))
+            const auto owner = context.owner;
+            if (sPending.Remember(bubble, context))
                 Logging.Log("[OCoop] AIR BUBBLE accepted collector=P%d item=%p",
                             owner.slot + 1, bubble);
             else
@@ -4210,28 +4244,34 @@ HOOK_DEFINE_TRAMPOLINE(RecoverOxygen) {
             Orig(bubble);
             return;
         }
-        const int slot = sPending.Take(bubble, players::sQuery.generation);
-        if (slot != 1) {
+        const unsigned generation = players::sQuery.generation;
+        const auto context = sPending.TakeContext(bubble, generation);
+        const int slot = context.Slot(generation);
+        void* p2 = players::ActorAt(bubble, 1);
+        const bool coop = p2 || patch0009::sP2HealthValid;
+        if (generation != players::sQuery.generation) return;
+        const auto status = slot == 1 ? players::ActorStatus(p2, 1)
+                                      : players::Availability::Missing;
+        const auto effect = ocoop::context::Oxygen(context, players::sQuery.generation, coop, status);
+        players::TraceContext("oxygen", context, effect);
+        if (effect == ocoop::context::Effect::Native) {
             Orig(bubble);
             if (slot == 0) Logging.Log("[OCoop] AIR BUBBLE refill P1 item=%p", bubble);
             return;
         }
-
-        // This reproduces the native helper's verified getPlayerInfo -> oxygen
-        // pointer -> reset sequence, with the current registered P2 actor.
-        // P1's oxygen is never touched by this path.
-        const uintptr_t actor = (uintptr_t)players::ActorAt(bubble, slot);
-        if (!IsPtr8(actor) || players::Status(bubble, slot) != players::Availability::Active) {
-            Logging.Log("[OCoop] AIR BUBBLE P2 refill skipped: player unavailable");
+        if (effect != ocoop::context::Effect::PrivateP2) {
+            Logging.Log("[OCoop] AIR BUBBLE refill skipped: unresolved or unavailable collector");
             return;
         }
+
+        const uintptr_t actor = (uintptr_t)p2;
         const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(actor);
         if (!IsPtr8(vtable)) return;
         auto getPlayerInfo = *reinterpret_cast<void* (**)(uintptr_t)>(vtable + 0x1a8);
         const uintptr_t info = (uintptr_t)getPlayerInfo(actor);
-        if (!IsPtr8(info)) return;
+        if (!IsPtr8(info) || generation != players::sQuery.generation) return;
         void* oxygen = *reinterpret_cast<void**>(info + 0x8);
-        if (!IsPtr8((uintptr_t)oxygen)) return;
+        if (!IsPtr8((uintptr_t)oxygen) || generation != players::sQuery.generation) return;
         OcoopFn<void (*)(void*)>(PatchOffsets::PlayerOxygenReset)(oxygen);
         Logging.Log("[OCoop] AIR BUBBLE refill P2 item=%p", bubble);
     }
@@ -4282,10 +4322,10 @@ struct Anchor {
     float pos[2][3] = {};
 };
 static Anchor sAnchors[4] = {};
-static const char* kNames[4] = {
-    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL"
+static const char* kNames[ocoop::p0lab::kMenuCount] = {
+    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT"
 };
-static const int kIssue[4] = {2, 3, 4, 5};
+static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0};
 static const char* sMessage = "UP NEXT, A ARM";
 static char16_t sNameText[48] = {};
 static char16_t sMsgText[48] = {};
@@ -4313,9 +4353,13 @@ static void Render() {
     if (!IsPtr8((uintptr_t)sHud) || !sMenu.visible) return;
     ToUtf16(sNameText, 48, kNames[sMenu.selected]);
     ToUtf16(sMsgText, 48, sMenu.armed ? "A CONFIRM!" : sMessage);
-    sIssueText[0] = u'#';
-    sIssueText[1] = u'0' + kIssue[sMenu.selected];
-    sIssueText[2] = 0;
+    if (sMenu.selected == ocoop::p0lab::kContextCheck)
+        ToUtf16(sIssueText, 12, "CORE");
+    else {
+        sIssueText[0] = u'#';
+        sIssueText[1] = u'0' + kIssue[sMenu.selected];
+        sIssueText[2] = 0;
+    }
     SetTextPair("LblPlayer1", "LblPlayer1Sh", u"P0 TEST LAB");
     SetTextPair("LblPlayer2", "LblPlayer2Sh", sIssueText);
     SetTextPair("CoinP1", "CoinP1Sh", sNameText);
@@ -4362,6 +4406,7 @@ static void Create(void* owner, const void* initInfo) {
     Logging.Log("[OCoop] P0-LAB created. One-scene checkpoint menu: UP cycle, A twice execute, MINUS toggle.");
 }
 static void DetachForSceneReset() {
+    sMenu.armed = false;
     sOwner = nullptr; sHud = nullptr;
     sHiddenBySceneEnd = false;
     for (auto& anchor : sAnchors) anchor.valid = false;
@@ -4408,6 +4453,26 @@ static void SetupHealthP2() {
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
 }
 static void Execute(void* p1, void* p2) {
+    if (sMenu.selected == ocoop::p0lab::kContextCheck) {
+        const unsigned generation = players::sQuery.generation;
+        const auto first = players::ActorContext(p1, p1);
+        const auto second = players::ActorContext(p1, p2);
+        const auto reverse = players::ActorContext(p2, p1);
+        const auto p1Status = players::Status(p1, 0);
+        const auto p2Status = players::Status(p1, 1);
+        const bool ok = generation == players::sQuery.generation &&
+            first.Slot(generation) == 0 && second.Slot(generation) == 1 &&
+            reverse.Slot(generation) == 0 && p1 != p2 &&
+            p1Status == players::Availability::Active &&
+            p2Status == players::Availability::Active &&
+            ocoop::context::CheckPolicy();
+        sMessage = ok ? "CONTEXT PASS" : "CONTEXT FAIL";
+        Logging.Log("[OCoop] P0-LAB CONTEXT %s generation=%u slots=%d/%d/%d states=%s/%s",
+                    ok ? "PASS" : "FAIL", generation, first.Slot(generation),
+                    second.Slot(generation), reverse.Slot(generation),
+                    players::StatusName(p1Status), players::StatusName(p2Status));
+        return;
+    }
     if (!SafeToMove(p1, p2)) {
         sMessage = "NEED SAFE GROUND";
         Logging.Log("[OCoop] P0-LAB action blocked: player ungrounded/captured/terminal");
@@ -4475,7 +4540,8 @@ static void Tick(void* actor) {
     if (!sMenu.visible) return;
     if (up(port)) {
         ocoop::p0lab::Apply(sMenu, Command::Next);
-        sMessage = sAnchors[sMenu.selected].valid ? "A REPLAY" : "A MARK";
+        sMessage = sMenu.selected == ocoop::p0lab::kContextCheck ? "A RUN CHECK" :
+            (sAnchors[sMenu.selected].valid ? "A REPLAY" : "A MARK");
         Render();
     } else if (decide((const void*)((uintptr_t)p1 + 0x20))) {
         if (ocoop::p0lab::Apply(sMenu, Command::Confirm).execute)
@@ -6493,20 +6559,26 @@ static bool ActiveAssist() { return sP2AssistUpdate.Get(players::sQuery.generati
 
 HOOK_DEFINE_TRAMPOLINE(AssistRecovery) {
     static void Callback(void* keeper, bool canRecover) {
-        const bool p2 = IsPtr8((uintptr_t)keeper) && patch0009::sP2HealthValid &&
-            patch0009::IsP2(*static_cast<void**>(keeper));
+        const void* actor = patch0009::sP2HealthValid && IsPtr8((uintptr_t)keeper)
+            ? *static_cast<void**>(keeper) : nullptr;
+        const auto context = players::ActorContext(actor, actor);
+        const auto effect = ocoop::context::Personal(context, players::sQuery.generation);
+        if (effect == ocoop::context::Effect::Skip) return;
+        const bool p2 = patch0009::sP2HealthValid && effect == ocoop::context::Effect::PrivateP2;
         const players::GenerationScope<bool> scope(sP2AssistUpdate, players::sQuery.generation, p2);
         Orig(keeper, canRecover);
     }
 };
 
-static bool FromP2(const void* item, const void* sensor) {
-    return patch0009::sP2HealthValid && players::RelatedSender(item, sensor).slot == 1;
-}
 template<ptrdiff_t Address>
 struct Receive : exl::hook::impl::TrampolineHook<Receive<Address>> {
     static bool Callback(void* item, const void* msg, void* other, void* self) {
-        const bool p2 = FromP2(item, other);
+        const auto context = patch0009::sP2HealthValid ? players::SenderContext(item, other)
+            : players::PlayerContext{{}, players::sQuery.generation};
+        const auto effect = ocoop::context::Personal(context, players::sQuery.generation);
+        players::TraceContext("heart", context, effect);
+        if (effect == ocoop::context::Effect::Skip) return false;
+        const bool p2 = patch0009::sP2HealthValid && effect == ocoop::context::Effect::PrivateP2;
         if (p2 && patch0009::sP2Terminal)
             return false;
         const players::GenerationScope<const void*> scope(sP2Item, players::sQuery.generation, p2 ? item : nullptr);
@@ -6575,8 +6647,11 @@ HOOK_DEFINE_TRAMPOLINE(RecoverOne) {
 HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
     static void Callback(const void* actor) {
         // The native award updates P1's game data. P2 keeps a separate counter.
+        const unsigned generation = players::sQuery.generation;
         Orig(actor);
-        patch0009::GrantP2LifeUp();
+        if (ocoop::context::SharedP2(generation, players::sQuery.generation,
+                                    patch0009::sP2HealthValid, patch0009::sP2Terminal))
+            patch0009::GrantP2LifeUp();
     }
 };
 #endif
@@ -6595,8 +6670,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealActorMax) {
             return;
         }
 #endif
+        const unsigned generation = players::sQuery.generation;
         Orig(actor);
-        patch0009::HealP2Full("actor-max", true);
+        if (ocoop::context::SharedP2(generation, players::sQuery.generation,
+                                    patch0009::sP2HealthValid, patch0009::sP2Terminal))
+            patch0009::HealP2Full("actor-max", true);
     }
 };
 
@@ -6604,7 +6682,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealActorMax) {
 HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealSystemMax) {
     static void Callback(const void* holder) {
         const uintptr_t lr = (uintptr_t)__builtin_return_address(0);
+        const unsigned generation = players::sQuery.generation;
         Orig(holder);
+        if (!ocoop::context::SharedP2(generation, players::sQuery.generation,
+                                     patch0009::sP2HealthValid, patch0009::sP2Terminal)) return;
         const uintptr_t base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
         // Mod-initiated restores (including P1 partner respawn) are personal.
         if (!exl::util::GetMainModuleInfo().m_Text.InRange(lr))

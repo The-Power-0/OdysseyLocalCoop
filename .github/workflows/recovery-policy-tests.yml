@@ -29,3 +29,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/wardrobe_policy_test.cpp -o /tmp/ocoop-wardrobe-test
           /tmp/ocoop-wardrobe-test
+      - name: Compile and run air bubble ownership regression tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/air_bubble_ownership_test.cpp -o /tmp/ocoop-air-bubble-test
+          /tmp/ocoop-air-bubble-test

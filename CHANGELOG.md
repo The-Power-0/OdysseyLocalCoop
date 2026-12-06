@@ -2,6 +2,13 @@
 
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
+## v0.1.0-alpha.11 — Underwater co-op and health
+
+- Track the accepted air bubble collector through the delayed oxygen refill.
+- Award Life-Up Hearts to both active players.
+- Add a recovery fallback for interrupted P2 death entry.
+- In-game validation pending.
+
 ## v0.1.0-alpha.10 — Two-player Crazy Cap
 
 - Added player-owned shop and wardrobe controls, the Luigi starter outfit, and independent P2 equipment and previews.

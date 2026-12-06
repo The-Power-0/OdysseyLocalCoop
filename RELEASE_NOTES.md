@@ -1,9 +1,9 @@
-## Two-player Crazy Cap
+## Underwater co-op and health fixes
 
-- Either player can open a shop or wardrobe. The controller that opened the menu handles browsing, confirmation and cancellation.
-- P2 starts with the Luigi cap and outfit. Wardrobe previews, equipped markers and shop **Wear now** follow P2’s selections independently of P1.
-- P2’s equipment persists across reloads. New wardrobe records use the emulated SD card to avoid a crash during repeated outfit changes. Existing records in the game save remain readable.
+- Air bubbles track the collecting player and refill that player's oxygen, including delayed cap-assisted pickups.
+- Super Hearts award both active players the Life-Up upgrade.
+- Added a recovery fallback for P2 when a transition interrupts entry into the native death state.
 
-**Tested on Super Mario Odyssey 1.4.1 in Ryujinx.** The two-player gameplay checklist passed, including shop pricing, equipment ownership and save persistence. The follow-up check passed after two consecutive P2 hat changes and a reload.
+These fixes are pending in-game validation on Super Mario Odyssey 1.4.1 in Ryujinx, including the Sand Kingdom third-stomp soft lock. Sunglasses platform visibility and the reported warp freeze remain open.
 
-**Install or upgrade** by replacing the installed `OdysseyTogether` folder with the one from the Ryujinx ZIP. Keep both `exefs` and `romfs`. Crazy Cap is enabled by default.
+**Install or upgrade** by replacing the installed OdysseyTogether folder with the folder from the Ryujinx ZIP. Keep both exefs and romfs.

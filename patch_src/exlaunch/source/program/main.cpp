@@ -7,6 +7,7 @@
 #include "program/p0_test_lab.hpp"
 #include "program/player_health.hpp"
 #include "program/player_ownership.hpp"
+#include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
 #include "program/wardrobe_journal.hpp"
 #include "program/recovery_policy.hpp"
@@ -4011,6 +4012,17 @@ namespace patch0009 {
             return;
         }
 
+        // A victory transition can preempt the native death animation before
+        // its first update. Allow recovery after the normal gameplay delay.
+        if (p2 && sP2Terminal && !sP2DeadStateSeen && !sP2DelayActive &&
+            !sP1Terminal) {
+            auto inDemo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+            if (inDemo(actor) || ++sP2DownFrames < downFrames)
+                return;
+            sP2DelayActive = true;
+            Logging.Log("[OCoop] P2 recovery after interrupted death entry");
+        }
+
         if (p2 && sP2Terminal && sP2DelayActive) {
             ++sP2DownFrames;
             if (sP2DownFrames % PATCH_0010_GAME_TICKS_PER_SECOND == 0 &&
@@ -4153,6 +4165,106 @@ static const char* StatusName(Availability state) {
     return "UNKNOWN";
 }
 } // namespace players
+
+#if OCOOP_GAME == 130
+namespace airbubble {
+static ocoop::air_bubble::PendingPickups<128> sPending;
+
+static bool IsCollecting(const void* bubble) {
+    auto isNerve = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::AlIsNerve);
+    return isNerve(bubble, OcoopFn<const void*>(PatchOffsets::AirBubbleCollectNerveA)) ||
+           isNerve(bubble, OcoopFn<const void*>(PatchOffsets::AirBubbleCollectNerveB));
+}
+
+HOOK_DEFINE_TRAMPOLINE(Receive) {
+    static bool Callback(void* bubble, const void* msg, void* other, void* self) {
+        if (!IsPtr8((uintptr_t)bubble) || IsCollecting(bubble))
+            return Orig(bubble, msg, other, self);
+
+        const unsigned generation = players::sQuery.generation;
+        // Reused bubble actors must not retain a collector from a previous spawn.
+        sPending.Forget(bubble, generation);
+        const bool accepted = Orig(bubble, msg, other, self);
+        // The native message handler only changes nerve. Both collection
+        // nerves invoke the refill helper on a subsequent frame.
+        if (generation == players::sQuery.generation && IsCollecting(bubble)) {
+            const auto owner = players::RelatedSender(bubble, other);
+            if (sPending.Remember(bubble, owner.slot, generation))
+                Logging.Log("[OCoop] AIR BUBBLE accepted collector=P%d item=%p",
+                            owner.slot + 1, bubble);
+            else
+                Logging.Log("[OCoop] AIR BUBBLE unresolved collector=%d item=%p",
+                            owner.slot, bubble);
+        }
+        return accepted;
+    }
+};
+
+HOOK_DEFINE_TRAMPOLINE(RecoverOxygen) {
+    static void Callback(const void* bubble) {
+        const auto caller = (uintptr_t)__builtin_return_address(0);
+        if (caller != (uintptr_t)exl::util::modules::GetTargetOffset(
+                          PatchOffsets::AirBubbleOxygenReturnA) &&
+            caller != (uintptr_t)exl::util::modules::GetTargetOffset(
+                          PatchOffsets::AirBubbleOxygenReturnB)) {
+            Orig(bubble);
+            return;
+        }
+        const int slot = sPending.Take(bubble, players::sQuery.generation);
+        if (slot != 1) {
+            Orig(bubble);
+            if (slot == 0) Logging.Log("[OCoop] AIR BUBBLE refill P1 item=%p", bubble);
+            return;
+        }
+
+        // This reproduces the native helper's verified getPlayerInfo -> oxygen
+        // pointer -> reset sequence, with the current registered P2 actor.
+        // P1's oxygen is never touched by this path.
+        const uintptr_t actor = (uintptr_t)players::ActorAt(bubble, slot);
+        if (!IsPtr8(actor) || players::Status(bubble, slot) != players::Availability::Active) {
+            Logging.Log("[OCoop] AIR BUBBLE P2 refill skipped: player unavailable");
+            return;
+        }
+        const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(actor);
+        if (!IsPtr8(vtable)) return;
+        auto getPlayerInfo = *reinterpret_cast<void* (**)(uintptr_t)>(vtable + 0x1a8);
+        const uintptr_t info = (uintptr_t)getPlayerInfo(actor);
+        if (!IsPtr8(info)) return;
+        void* oxygen = *reinterpret_cast<void**>(info + 0x8);
+        if (!IsPtr8((uintptr_t)oxygen)) return;
+        OcoopFn<void (*)(void*)>(PatchOffsets::PlayerOxygenReset)(oxygen);
+        Logging.Log("[OCoop] AIR BUBBLE refill P2 item=%p", bubble);
+    }
+};
+
+static void Install() {
+    using namespace PatchOffsets;
+    const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+    const auto word = [base](uintptr_t pc) { return *reinterpret_cast<const uint32_t*>(base + pc); };
+    const auto calls = [&](uintptr_t pc, uintptr_t target) {
+        return ocoop::wardrobe::IsDirectCall(word(pc)) &&
+            ocoop::wardrobe::BranchTargets(word(pc), pc, target);
+    };
+    // Verify the receive entry, both nerve transitions, both delayed callers,
+    // and the native oxygen helper's lookup, field access, and reset branch.
+    if (word(AirBubbleReceiveMsg) != 0xa9be4ff4u ||
+        word(RsRecoveryPlayerOxygen) != 0xa9bf7bfdu ||
+        !calls(0x1eaad4, AlSetNerve) || !calls(0x1eab48, AlSetNerve) ||
+        !calls(AirBubbleOxygenReturnA - 4, RsRecoveryPlayerOxygen) ||
+        !calls(AirBubbleOxygenReturnB - 4, RsRecoveryPlayerOxygen) ||
+        !calls(0x515f2c, AlGetPlayerActor) ||
+        word(0x515f34) != 0xf940d508u ||
+        word(0x515f40) != 0xf9400400u ||
+        !ocoop::wardrobe::BranchTargets(word(0x515f4c), 0x515f4c, PlayerOxygenReset)) {
+        Logging.Log("[OCoop] AIR BUBBLE adapter skipped: executable mismatch");
+        return;
+    }
+    Receive::InstallAtOffset(AirBubbleReceiveMsg);
+    RecoverOxygen::InstallAtOffset(RsRecoveryPlayerOxygen);
+    Logging.Log("[OCoop] AIR BUBBLE collector-aware oxygen refill installed");
+}
+} // namespace airbubble
+#endif
 
 /* Developer P0 Test Lab. Separate scene-owned layout using the existing
  * custom scoreboard asset to avoid bundling proprietary game UI. All actions
@@ -6419,9 +6531,11 @@ HOOK_DEFINE_TRAMPOLINE(IsFull) {
 HOOK_DEFINE_TRAMPOLINE(IsFullWithLifeUp) {
     static bool Callback(uintptr_t holder) {
         const auto caller = Offset(__builtin_return_address(0));
-        if (ActiveItem() && (caller == PatchOffsets::LifeUpFullReturn ||
+        if (patch0009::sP2HealthValid && !patch0009::sP2Terminal &&
+            (caller == PatchOffsets::LifeUpFullReturn ||
                         caller == PatchOffsets::LifeUp2DFullReturn))
-            return patch0009::sP2Health >= patch0009::sP2NormalMax + ocoop::health::BonusHearts;
+            return Orig(holder) && patch0009::sP2Health >=
+                patch0009::sP2NormalMax + ocoop::health::BonusHearts;
         return Orig(holder);
     }
 };
@@ -6434,7 +6548,7 @@ HOOK_DEFINE_TRAMPOLINE(LifeUpRoute) {
         // These two results are used only to choose the immediate award or
         // the deferred single-player cutscene. The immediate path preserves
         // the original item effects and still has the collecting sensor.
-        if (ActiveItem() && (caller == PatchOffsets::LifeUpRouteReturn ||
+        if (patch0009::sP2HealthValid && (caller == PatchOffsets::LifeUpRouteReturn ||
                         caller == PatchOffsets::LifeUp2DRouteReturn))
             return patch0009::sP2NormalMax + ocoop::health::BonusHearts + 1;
         return Orig(holder);
@@ -6460,22 +6574,9 @@ HOOK_DEFINE_TRAMPOLINE(RecoverOne) {
 #endif
 HOOK_DEFINE_TRAMPOLINE(Patch0009LifeMaxUpAcquire) {
     static void Callback(const void* actor) {
-#if OCOOP_GAME == 130
-        if (actor && (actor == heartpickup::ActiveItem() ||
-                      (patch0009::sP2HealthValid && patch0009::IsP2((void*)actor)))) {
-            patch0009::GrantP2LifeUp();
-            return;
-        }
+        // The native award updates P1's game data. P2 keeps a separate counter.
         Orig(actor);
-#else
-        Orig(actor);
-        const char* collector = patch0009::IsP2((void*)actor) ? "P2" :
-                                (patch0009::IsP1((void*)actor) ? "P1" : "other");
         patch0009::GrantP2LifeUp();
-        Logging.Log("[OCoop] PATCH-0009 Life-Up broadcast collector=%s actor=%p p2hp=%d p2max=%d",
-                    collector, actor, patch0009::sP2Health,
-                    patch0009::sP2MaxHealth);
-#endif
     }
 };
 #endif
@@ -7754,6 +7855,7 @@ extern "C" void exl_main(void* x0, void* x1) {
     Patch0017TryGetPlayerRedirect::InstallAtOffset(
         PatchOffsets::PlayerHolderTryGetPlayer);
 #if OCOOP_GAME == 130
+    airbubble::Install();
     Patch0053PylonExit::InstallAtOffset(PatchOffsets::ElectricWireExeLightningEndToMove);
     Patch0053PylonDeathArea::InstallAtOffset(PatchOffsets::PlayerHackKeeperSendMarioDeathArea);
     Patch0053PylonPreMovementRecovery::InstallAtOffset(PatchOffsets::PlayerAreaCheckerIsInRecovery);

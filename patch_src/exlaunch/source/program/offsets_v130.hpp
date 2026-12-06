@@ -305,6 +305,15 @@ namespace PatchOffsets {
     constexpr ptrdiff_t ElectricWireVtableGotSlot = 0x1363248; // constructor adds 0x18 before storing primary vptr
     constexpr ptrdiff_t AlGetActorSceneInfo = 0x67fb20;
 
+    // AirBubble: confirmed on original Switch 1.4.1 using local executable report.
+    constexpr ptrdiff_t AirBubbleReceiveMsg = 0x1eaa00;
+    constexpr ptrdiff_t AirBubbleCollectNerveA = 0x1214188;
+    constexpr ptrdiff_t AirBubbleCollectNerveB = 0x1214190;
+    constexpr ptrdiff_t AirBubbleOxygenReturnA = 0x1eae10;
+    constexpr ptrdiff_t AirBubbleOxygenReturnB = 0x1eaee4;
+    constexpr ptrdiff_t RsRecoveryPlayerOxygen = 0x515f20;
+    constexpr ptrdiff_t PlayerOxygenReset = 0x401f00;
+
     /* ---- 1.3.0-only entries ---- */
     // New isSeparatePlay call sites 1.3.0 added to the pause menu (LR after the BL).
     constexpr ptrdiff_t PauseMenuWaitSelectSeparateReturn = 0x4963dc;   // exeWait: picks MenuSelectParts 0x1d6d00 vs 0x1d6bc0

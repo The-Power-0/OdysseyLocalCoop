@@ -1,6 +1,13 @@
 # Known issues
 
-These limitations apply to `v0.1.0-alpha.5`. They summarize currently observed behavior without exposing private investigation records.
+These limitations include historical reports and current open gates for `v0.1.0-alpha.12`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
+
+## Alpha.12 runtime validation gates
+
+- One shared oxygen award, P2 Moon celebration and Moe-Eye sunglasses visibility need in-game verification.
+- Sand boss completion with P2 down and checkpoint warp white-screen freezes remain unresolved. New stage/demo guards and trace logging support investigation but are not confirmed fixes.
+- Native Development Lab scenario reload remains disabled after earlier runtime failure; RELOAD CHECK only reports prerequisites.
+- Retest previously validated health, wardrobe, capture, Spark Pylon, recovery and mode-switch paths before calling this stable.
 
 ## Critical progression issues
 
@@ -9,7 +16,7 @@ These limitations apply to `v0.1.0-alpha.5`. They summarize currently observed b
 
 ## Platform and setup
 
-- **Only Super Mario Odyssey 1.0.0 is supported.** Other revisions have different executable layouts and must not be used with this build.
+- **The published alpha.12 package targets the original 1.4.1 Switch executable in Ryujinx.** Other revisions must not use this package.
 - **Start co-op from the pause menu.** Choose `Two Players` to add P2 and `One Player` to return to solo play. The mod uses these menu actions but keeps Odyssey's Mario-and-Cappy Separate Play behavior disabled internally.
 - **Physical Switch support remains experimental.** The package now installs ExLaunch's generated `main.npdm`, and Cascade-to-Sand travel has completed successfully on actual hardware, but broader hardware coverage is still limited.
 - **Competition is optional and disabled by default.** The HUD is bundled, but some scoring paths and persistence behavior remain incomplete.
@@ -40,4 +47,4 @@ The following defects do not affect the default configuration because competitio
 
 ## Reporting something new
 
-Before opening an issue, test on Super Mario Odyssey 1.0.0 with the intended `One Player` or `Two Players` menu state, two configured controllers, and other gameplay mods disabled. Include the mod version, Ryujinx version, exact stage, reproduction steps, expected result, actual result, and a redacted Ryujinx log when available.
+Before opening an issue, test on Super Mario Odyssey 1.4.1 with the intended `One Player` or `Two Players` menu state, two configured controllers, and other gameplay mods disabled. Include the mod version, Ryujinx version, exact stage, reproduction steps, expected result, actual result, and a redacted Ryujinx log when available.

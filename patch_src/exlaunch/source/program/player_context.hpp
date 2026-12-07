@@ -27,22 +27,27 @@ PlayerContext ResolveContext(const unsigned& generation, Resolve resolve) {
     return {entered == generation ? owner : Owner{}, entered};
 }
 
-enum class Effect { Native, PrivateP2, Skip };
+enum class Effect { Native, PrivateP2, Skip, Shared };
 constexpr Effect Personal(PlayerContext context, unsigned current) {
     if (context.generation != current) return Effect::Skip;
     return context.Slot(current) == 1 ? Effect::PrivateP2 : Effect::Native;
 }
 
-// Delayed, item-specific award: unlike a generic native health call, an
-// unresolved co-op oxygen pickup must not silently refill player one.
-constexpr Effect Oxygen(PlayerContext context, unsigned current, bool coop,
-                        Availability recipient) {
+// Native collection proves the award even when a capture alias is unknown.
+// Co-op oxygen is shared; stale and duplicate awards never route to P1.
+constexpr Effect Oxygen(PlayerContext context, unsigned current, bool coop, bool accepted) {
     if (context.generation != current) return Effect::Skip;
-    const int slot = context.Slot(current);
-    if (slot == 1)
-        return recipient == Availability::Active ? Effect::PrivateP2 : Effect::Skip;
-    if (slot == 0) return Effect::Native;
-    return !coop && slot == kUnknown ? Effect::Native : Effect::Skip;
+    if (!coop) return Effect::Native;
+    return accepted ? Effect::Shared : Effect::Skip;
+}
+constexpr bool OxygenEligible(Availability state) { return state == Availability::Active; }
+
+// The additional P2 stage-area poll must never run during a native transition,
+// demo, or terminal state. Native P1 and scripted pylon paths remain intact.
+constexpr bool StagePollAllowed(unsigned entered, unsigned current, bool coop,
+                                bool requested, Availability recipient, bool demo) {
+    return entered == current && coop && !requested &&
+           recipient == Availability::Active && !demo;
 }
 
 // Shared upgrade / full-heal policy: native P1 logic remains authoritative;
@@ -60,10 +65,13 @@ constexpr bool CheckPolicy() {
     return Personal(first, 7) == Effect::Native &&
            Personal(second, 7) == Effect::PrivateP2 &&
            Personal(second, 8) == Effect::Skip &&
-           Oxygen(second, 7, true, Availability::Active) == Effect::PrivateP2 &&
-           Oxygen(second, 7, true, Availability::Down) == Effect::Skip &&
-           Oxygen(unknown, 7, true, Availability::Active) == Effect::Skip &&
-           Oxygen(unknown, 7, false, Availability::Missing) == Effect::Native &&
+           Oxygen(second, 7, true, true) == Effect::Shared &&
+           Oxygen(first, 7, true, true) == Effect::Shared &&
+           Oxygen(unknown, 7, true, false) == Effect::Skip &&
+           Oxygen(unknown, 7, false, false) == Effect::Native &&
+           OxygenEligible(Availability::Active) && !OxygenEligible(Availability::Down) &&
+           StagePollAllowed(7, 7, true, false, Availability::Active, false) &&
+           !StagePollAllowed(7, 7, true, false, Availability::Active, true) &&
            SharedP2(7, 7, true, false) && !SharedP2(7, 8, true, false);
 }
 }

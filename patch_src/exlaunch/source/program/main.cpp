@@ -1004,13 +1004,15 @@ namespace players {
 using namespace ocoop::ownership;
 static QueryFrame sQuery;
 static EventFrame sEvent;
-// Diagnostic correlation only: an accepted Moon may precede a delayed demo.
-// Never use this record to redirect native lookups or assign a boss owner.
+// Accepted Moon correlation; only the exact build-checked GetShine adapter
+// may use it to select the animation actor. Never assign boss ownership.
 static EventFrame sLastAcceptedMoon;
+static const void* sP2Moon = nullptr; // compared only; never dereferenced
 static void SceneBoundary() {
     Invalidate(sQuery);
     sEvent = {};
     sEvent.generation = sQuery.generation;
+    sP2Moon = nullptr;
     sLastAcceptedMoon = {};
     sLastAcceptedMoon.generation = sQuery.generation;
 }
@@ -3324,6 +3326,60 @@ HOOK_DEFINE_INLINE(Patch0019ScopedAddCoin) {
 
 #if PATCH_0020_ENABLED
  
+#if OCOOP_GAME == 130
+// The two GetShine scene states use this slot-zero getter for the actor
+// performing the animation, and for its pose, camera target and cleanup.
+struct MoonDemoPlayer {
+    static void* Callback(void* scene) {
+        const auto caller = wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0));
+        void* native = OcoopFn<void* (*)(void*)>(PatchOffsets::RsGetPlayerActorFromScene)(scene);
+        const unsigned generation = players::sQuery.generation;
+        if (!native || !players::sP2Moon ||
+            players::AcceptedSlot(players::sLastAcceptedMoon, generation, true) != 1) return native;
+        const bool regular = caller >= 0x488488 && caller <= 0x48914c;
+        const bool mainMoon = caller >= 0x4897e8 && caller <= 0x48a744;
+        if (!regular && !mainMoon) return native;
+        const void* shine = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
+        if (shine != players::sP2Moon || generation != players::sQuery.generation) return native;
+        void* collector = players::ActorAt(shine, 1);
+        if (collector && caller == (regular ? 0x488754u : 0x489984u))
+            Logging.Log("[OCoop] Moon celebration collector=P2 main=%d", mainMoon);
+        return collector && generation == players::sQuery.generation ? collector : native;
+    }
+    static void Install() {
+        // Both state functions must match the known 1.4.1 callsites before
+        // modifying either. Never leave only half a cinematic redirected.
+        constexpr uintptr_t sites[] = {
+            0x488484, 0x4886ac, 0x488750, 0x488764, 0x4887cc, 0x4887dc,
+            0x488b90, 0x488bf0, 0x488bfc, 0x488c08, 0x488d64, 0x488e30,
+            0x488eb4, 0x488ec0, 0x489070, 0x4890c0, 0x489148,
+            0x4897e4, 0x489904, 0x489980, 0x489990, 0x489bf8, 0x489c50,
+            0x489c5c, 0x489c68, 0x489e68, 0x489f84, 0x489f90, 0x48a0a0,
+            0x48a0ac, 0x48a0b8, 0x48a0dc, 0x48a0ec, 0x48a180, 0x48a29c,
+            0x48a2bc, 0x48a398, 0x48a4ac, 0x48a540, 0x48a5a8, 0x48a5b4,
+            0x48a5c0, 0x48a5cc, 0x48a6e4, 0x48a740
+        };
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        const intptr_t target = reinterpret_cast<intptr_t>(&Callback);
+        for (const uintptr_t pc : sites) {
+            const auto instruction = *reinterpret_cast<const uint32_t*>(base + pc);
+            const intptr_t delta = target - intptr_t(base + pc);
+            if (!ocoop::wardrobe::IsDirectCall(instruction) ||
+                !ocoop::wardrobe::BranchTargets(instruction, pc, PatchOffsets::RsGetPlayerActorFromScene) ||
+                delta < -(1 << 27) || delta >= (1 << 27) || (delta & 3)) {
+                Logging.Log("[OCoop] Moon celebration signature mismatch; native retained");
+                return;
+            }
+        }
+        for (const uintptr_t pc : sites) {
+            exl::patch::CodePatcher patch(pc);
+            patch.BranchLinkInstRel(target - intptr_t(base + pc));
+        }
+        Logging.Log("[OCoop] Moon celebration owner candidate installed");
+    }
+};
+#endif
+
 HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
     static bool Callback(void* shine, const void* message,
                          void* other, void* selfSensor) {
@@ -3366,6 +3422,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
             return accepted;
         const int idx = players::AcceptedSlot(snapshot, players::sQuery.generation, accepted);
         players::sLastAcceptedMoon = snapshot;
+        players::sP2Moon = idx == 1 && get3d && !wasAlreadyGot ? shine : nullptr;
         if (idx >= 0) {
 #if PATCH_0022_ENABLED
             if (wasAlreadyGot) {
@@ -4199,6 +4256,65 @@ static const char* StatusName(Availability state) {
 } // namespace players
 
 #if OCOOP_GAME == 130
+// Native shared sunglasses visibility predicate. Its two slot-zero actor
+// lookups tail-call the existing scoped PlayerHolder trampoline. Only the
+// verified direct callers are patched; no new capture-state writes or hooks.
+struct SharedSunglasses {
+    static constexpr uintptr_t kPredicate = 0x514ae0;
+    static bool Callback(const void* anchor) {
+        auto native = OcoopFn<bool (*)(const void*)>(kPredicate);
+        const unsigned generation = players::sQuery.generation;
+        const players::QueryScope raw(players::sQuery, {});
+        if (native(anchor)) return true;
+        if (generation != players::sQuery.generation ||
+            !patch0052::IsTwoPlayer() || !IsPtr8((uintptr_t)anchor) ||
+            players::Status(anchor, 1) != players::Availability::Active) return false;
+        const auto frame = players::FrameFor(anchor, 1);
+        if (!frame.holder || generation != players::sQuery.generation) return false;
+        const players::QueryScope select(players::sQuery, frame);
+        const bool visible = native(anchor);
+        if (generation != players::sQuery.generation) return false;
+        if (visible) {
+            static unsigned logged = 0;
+            if (logged++ < 16)
+                Logging.Log("[OCoop] SUNGLASSES reveal by P2 generation=%u", generation);
+        }
+        return visible;
+    }
+    static void Install() {
+        constexpr uintptr_t sites[] = {
+            0x1a1d5c, 0x1a2018, 0x1f8c10, 0x1f8cb0, 0x2280e4,
+            0x284878, 0x284908, 0x284a24, 0x284bd0, 0x284ca8,
+            0x284cf4, 0x284ec8, 0x284fe8, 0x285118, 0x285184, 0x47338c
+        };
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        const intptr_t target = reinterpret_cast<intptr_t>(&Callback);
+        auto matches = [base](uintptr_t pc, uintptr_t expected) {
+            const auto word = *reinterpret_cast<const uint32_t*>(base + pc);
+            return ocoop::wardrobe::IsDirectCall(word) &&
+                   ocoop::wardrobe::BranchTargets(word, pc, expected);
+        };
+        if (!matches(0x514af4, PatchOffsets::AlGetPlayerActor) ||
+            !matches(0x514b2c, PatchOffsets::AlGetPlayerActor)) {
+            Logging.Log("[OCoop] SUNGLASSES predicate mismatch; native retained");
+            return;
+        }
+        for (const auto pc : sites) {
+            const intptr_t delta = target - intptr_t(base + pc);
+            if (!matches(pc, kPredicate) || delta < -(1 << 27) ||
+                delta >= (1 << 27) || (delta & 3)) {
+                Logging.Log("[OCoop] SUNGLASSES callsite mismatch; native retained");
+                return;
+            }
+        }
+        for (const auto pc : sites) {
+            exl::patch::CodePatcher patch(pc);
+            patch.BranchLinkInstRel(target - intptr_t(base + pc));
+        }
+        Logging.Log("[OCoop] SUNGLASSES shared visibility candidate installed");
+    }
+};
+
 namespace airbubble {
 static ocoop::air_bubble::PendingPickups<128> sPending;
 
@@ -4223,8 +4339,8 @@ HOOK_DEFINE_TRAMPOLINE(Receive) {
         // nerves invoke the refill helper on a subsequent frame.
         if (generation == players::sQuery.generation && IsCollecting(bubble)) {
             const auto owner = context.owner;
-            if (sPending.Remember(bubble, context))
-                Logging.Log("[OCoop] AIR BUBBLE accepted collector=P%d item=%p",
+            if (sPending.RememberAccepted(bubble, context))
+                Logging.Log("[OCoop] AIR BUBBLE accepted collector slot+1=%d item=%p",
                             owner.slot + 1, bubble);
             else
                 Logging.Log("[OCoop] AIR BUBBLE unresolved collector=%d item=%p",
@@ -4245,35 +4361,41 @@ HOOK_DEFINE_TRAMPOLINE(RecoverOxygen) {
             return;
         }
         const unsigned generation = players::sQuery.generation;
-        const auto context = sPending.TakeContext(bubble, generation);
-        const int slot = context.Slot(generation);
-        void* p2 = players::ActorAt(bubble, 1);
-        const bool coop = p2 || patch0009::sP2HealthValid;
+        bool accepted = false;
+        const auto context = sPending.TakeContext(bubble, generation, &accepted);
+        const bool coop = patch0052::IsTwoPlayer();
         if (generation != players::sQuery.generation) return;
-        const auto status = slot == 1 ? players::ActorStatus(p2, 1)
-                                      : players::Availability::Missing;
-        const auto effect = ocoop::context::Oxygen(context, players::sQuery.generation, coop, status);
+        const auto effect = ocoop::context::Oxygen(context, generation, coop, accepted);
         players::TraceContext("oxygen", context, effect);
         if (effect == ocoop::context::Effect::Native) {
             Orig(bubble);
-            if (slot == 0) Logging.Log("[OCoop] AIR BUBBLE refill P1 item=%p", bubble);
             return;
         }
-        if (effect != ocoop::context::Effect::PrivateP2) {
-            Logging.Log("[OCoop] AIR BUBBLE refill skipped: unresolved or unavailable collector");
+        if (effect != ocoop::context::Effect::Shared) {
+            Logging.Log("[OCoop] AIR BUBBLE refill skipped: stale or missing award");
             return;
         }
-
-        const uintptr_t actor = (uintptr_t)p2;
-        const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(actor);
-        if (!IsPtr8(vtable)) return;
-        auto getPlayerInfo = *reinterpret_cast<void* (**)(uintptr_t)>(vtable + 0x1a8);
-        const uintptr_t info = (uintptr_t)getPlayerInfo(actor);
-        if (!IsPtr8(info) || generation != players::sQuery.generation) return;
-        void* oxygen = *reinterpret_cast<void**>(info + 0x8);
-        if (!IsPtr8((uintptr_t)oxygen) || generation != players::sQuery.generation) return;
-        OcoopFn<void (*)(void*)>(PatchOffsets::PlayerOxygenReset)(oxygen);
-        Logging.Log("[OCoop] AIR BUBBLE refill P2 item=%p", bubble);
+        unsigned mask = 0;
+        // Resolve each recipient afresh; no resurrection or stale actor writes.
+        for (int slot = 0; slot < 2; ++slot) {
+            if (generation != players::sQuery.generation) break;
+            void* recipient = players::ActorAt(bubble, slot);
+            if (generation != players::sQuery.generation ||
+                !ocoop::context::OxygenEligible(players::ActorStatus(recipient, slot)) ||
+                generation != players::sQuery.generation) continue;
+            const uintptr_t actor = (uintptr_t)recipient;
+            const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(actor);
+            if (!IsPtr8(vtable)) continue;
+            auto getPlayerInfo = *reinterpret_cast<void* (**)(uintptr_t)>(vtable + 0x1a8);
+            const uintptr_t info = (uintptr_t)getPlayerInfo(actor);
+            if (!IsPtr8(info) || generation != players::sQuery.generation) continue;
+            void* oxygen = *reinterpret_cast<void**>(info + 0x8);
+            if (!IsPtr8((uintptr_t)oxygen)) continue;
+            OcoopFn<void (*)(void*)>(PatchOffsets::PlayerOxygenReset)(oxygen);
+            mask |= 1u << slot;
+        }
+        Logging.Log("[OCoop] AIR BUBBLE shared refill collector=%d recipients=%u generation=%u",
+                    context.Slot(generation), mask, generation);
     }
 };
 
@@ -4301,7 +4423,7 @@ static void Install() {
     }
     Receive::InstallAtOffset(AirBubbleReceiveMsg);
     RecoverOxygen::InstallAtOffset(RsRecoveryPlayerOxygen);
-    Logging.Log("[OCoop] AIR BUBBLE collector-aware oxygen refill installed");
+    Logging.Log("[OCoop] AIR BUBBLE shared oxygen refill installed");
 }
 } // namespace airbubble
 #endif
@@ -4323,9 +4445,9 @@ struct Anchor {
 };
 static Anchor sAnchors[4] = {};
 static const char* kNames[ocoop::p0lab::kMenuCount] = {
-    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT"
+    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK"
 };
-static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0};
+static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0};
 static const char* sMessage = "UP NEXT, A ARM";
 static char16_t sNameText[48] = {};
 static char16_t sMsgText[48] = {};
@@ -4353,7 +4475,7 @@ static void Render() {
     if (!IsPtr8((uintptr_t)sHud) || !sMenu.visible) return;
     ToUtf16(sNameText, 48, kNames[sMenu.selected]);
     ToUtf16(sMsgText, 48, sMenu.armed ? "A CONFIRM!" : sMessage);
-    if (sMenu.selected == ocoop::p0lab::kContextCheck)
+    if (sMenu.selected >= ocoop::p0lab::kContextCheck)
         ToUtf16(sIssueText, 12, "CORE");
     else {
         sIssueText[0] = u'#';
@@ -4453,6 +4575,21 @@ static void SetupHealthP2() {
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
 }
 static void Execute(void* p1, void* p2) {
+    if (sMenu.selected == ocoop::p0lab::kReloadCheck) {
+        // Read-only preflight. Native same-stage reload remains disabled
+        // until the previously failing scene teardown path is reproduced.
+        const unsigned generation = players::sQuery.generation;
+        const bool coop = patch0052::IsTwoPlayer();
+        const bool safe = SafeToMove(p1, p2);
+        const bool saveIdle = OcoopFn<bool (*)()>(PatchOffsets::AlIsDoneSaveDataSequence)();
+        const bool pending = patch0052::sKillPending;
+        const bool ready = ocoop::p0lab::ReloadReady(generation, players::sQuery.generation,
+                                                   coop, safe, saveIdle, pending);
+        sMessage = ready ? "PREFLIGHT PASS (NO RELOAD)" : "PREFLIGHT BLOCKED";
+        Logging.Log("[OCoop] P0-LAB reload preflight=%d coop=%d safe=%d saveIdle=%d pending=%d generation=%u",
+                    ready, coop, safe, saveIdle, pending, generation);
+        return;
+    }
     if (sMenu.selected == ocoop::p0lab::kContextCheck) {
         const unsigned generation = players::sQuery.generation;
         const auto first = players::ActorContext(p1, p1);
@@ -6736,7 +6873,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
             }
         }
 #endif
+        const unsigned generation = players::sQuery.generation;
         unsigned long ret = Orig(holder, scene);
+        if (generation != players::sQuery.generation) return ret;
         uintptr_t h = (uintptr_t)holder;
         if (!IsPtr8(h) || !IsPtr8((uintptr_t)scene))
             return ret;
@@ -6750,6 +6889,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
                 Logging.Log("[OCoop] PATCH-0011 P0-STORY native stage-change requested ret=%lu scene=%p count=%u",
                             ret, scene, sNativeChangesLogged);
                 players::TraceDemo(-1, "stage-request", (uintptr_t)__builtin_return_address(0));
+                Logging.Log("[OCoop] LIFECYCLE native-request p1Terminal=%d p2Terminal=%d generation=%u",
+                            patch0009::sP1Terminal, patch0009::sP2Terminal, generation);
             }
             return ret;
         }
@@ -6764,14 +6905,20 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
         if (!IsPtr8((uintptr_t)playerHolder))
             return ret;
         void* p2 = players::ActorFromHolder(playerHolder, 1);
-        if (!IsPtr8((uintptr_t)p2) || isDeadStatus(p2))
-            return ret;
-        if (!isInChangeStageArea(p2, nullptr))
+        if (!IsPtr8((uintptr_t)p2) || isDeadStatus(p2)) return ret;
+        auto inDemo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+        void* p1 = players::ActorFromHolder(playerHolder, 0);
+        if (generation != players::sQuery.generation) return ret;
+        const bool demo = !p1 || inDemo(p1) || inDemo(p2);
+        if (!ocoop::context::StagePollAllowed(generation, players::sQuery.generation,
+                patch0052::IsTwoPlayer(), *(char*)(h + 0x49) != 0,
+                players::ActorStatus(p2, 1), demo)) return ret;
+        if (!isInChangeStageArea(p2, nullptr) || generation != players::sQuery.generation)
             return ret;
         uintptr_t accessor = 0;
         accessorCtor(&accessor, (void*)((uintptr_t)p2 + 0x20));
-        if (!IsPtr8(accessor))
-            return ret;
+        if (!IsPtr8(accessor) || generation != players::sQuery.generation ||
+            *(char*)(h + 0x49) != 0) return ret;
         findAreaAndChange(accessor, p2, nullptr);
         static unsigned n = 0;
         if (n < 8) {
@@ -6830,6 +6977,13 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
         if (IsPtr8(player)) {
             int idx = patch0012::HolderIdxOf(player);
             players::TraceDemo(idx, "start", (uintptr_t)__builtin_return_address(0));
+            if (ocoop::config::Get().storyOwnershipTrace) {
+                static unsigned logged = 0;
+                if (logged++ < 48)
+                    Logging.Log("[OCoop] LIFECYCLE demo-start slot=%d p1Down=%d p2Down=%d generation=%u",
+                                idx, patch0009::sP1Terminal, patch0009::sP2Terminal,
+                                players::sQuery.generation);
+            }
             if (idx >= 0) {
                 bool shield = false;
                 uintptr_t keeper = *(uintptr_t*)(player + 0x208);
@@ -7169,8 +7323,12 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
 
 HOOK_DEFINE_TRAMPOLINE(Patch0049MapConfirm) {
     static bool Callback(void* self, void* gameDataHolder, const void* iconInfo) {
-        if (Orig(self, gameDataHolder, iconInfo))
+        if (Orig(self, gameDataHolder, iconInfo)) {
+            if (ocoop::config::Get().storyOwnershipTrace)
+                Logging.Log("[OCoop] LIFECYCLE map confirm native generation=%u p1Down=%d p2Down=%d",
+                            players::sQuery.generation, patch0009::sP1Terminal, patch0009::sP2Terminal);
             return true;
+        }
         if (!patch0049::AreBothPortsPresent())
             return false;
         if (!IsPtr8((uintptr_t)gameDataHolder))
@@ -7937,6 +8095,7 @@ extern "C" void exl_main(void* x0, void* x1) {
         PatchOffsets::PlayerHolderTryGetPlayer);
 #if OCOOP_GAME == 130
     airbubble::Install();
+    SharedSunglasses::Install();
     Patch0053PylonExit::InstallAtOffset(PatchOffsets::ElectricWireExeLightningEndToMove);
     Patch0053PylonDeathArea::InstallAtOffset(PatchOffsets::PlayerHackKeeperSendMarioDeathArea);
     Patch0053PylonPreMovementRecovery::InstallAtOffset(PatchOffsets::PlayerAreaCheckerIsInRecovery);
@@ -7969,6 +8128,9 @@ extern "C" void exl_main(void* x0, void* x1) {
                 ocoop::config::Get().coinRaceTarget,
                 ocoop::config::Get().moonRaceTarget);
 #if PATCH_0020_ENABLED
+#if OCOOP_GAME == 130
+    MoonDemoPlayer::Install();
+#endif
     Patch0020ShineCollector::InstallAtOffset(PatchOffsets::ShineReceiveMsg);
     Logging.Log("[OCoop] PATCH-0020 installed (per-player ShineGet crediting; native moon progression untouched)");
 #if PATCH_0021_ENABLED

@@ -12,7 +12,7 @@ OdysseyTogether is a shared-screen local co-op mod for Super Mario Odyssey. Play
 - Two-player Crazy Cap shops and wardrobes. The player who opens a menu controls it. P2 starts with the Luigi cap and outfit and can change either piece independently.
 - Shared camera with adaptive zoom and partner-directed recovery bubbles.
 - Separate player health, damage and recovery systems.
-- Collector-aware underwater oxygen recovery and shared Life-Up Hearts (alpha.11, gameplay validation pending).
+- Shared underwater oxygen refills: one air bubble replenishes both active players. Shared Life-Up Hearts. (Alpha.12 candidates; gameplay retest pending.)
 - Native pause-menu switching between one and two players.
 - Optional coin/Moon competition and development diagnostics.
 

@@ -2,6 +2,15 @@
 
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
+## v0.1.0-alpha.12 — Core Player Architecture (test prerelease)
+
+- Centralized scene-generation-aware player resolution for health, oxygen and event diagnostics.
+- One accepted air bubble refills both active players, regardless of collector; solo remains native.
+- Added build-checked P2 Moon celebration and shared Moe-Eye sunglasses visibility candidates.
+- Guarded extra P2 stage-area polling against concurrent native requests, terminal players and demos; added lifecycle diagnostics.
+- Added read-only PLAYER CONTEXT and RELOAD CHECK Development Lab regressions.
+- Boss and checkpoint warp softlocks, native scenario reload, and full gameplay validation remain open.
+
 ## v0.1.0-alpha.11 — Underwater co-op and health
 
 - Track the accepted air bubble collector through the delayed oxygen refill.

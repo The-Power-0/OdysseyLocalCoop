@@ -15,7 +15,18 @@ int main() {
     assert(!Apply(m, Command::Confirm).execute);
     assert(Apply(m, Command::Confirm).execute);
     Apply(m, Command::Next);
+    assert(m.selected == ocoop::p0lab::kReloadCheck);
+    assert(!Apply(m, Command::Confirm).execute);
+    assert(Apply(m, Command::Confirm).execute);
+    Apply(m, Command::Next);
     assert(m.selected == 0); // wrap
+    using ocoop::p0lab::ReloadReady;
+    assert(ReloadReady(1, 1, true, true, true, false));
+    assert(!ReloadReady(1, 2, true, true, true, false));
+    assert(!ReloadReady(1, 1, false, true, true, false));
+    assert(!ReloadReady(1, 1, true, false, true, false));
+    assert(!ReloadReady(1, 1, true, true, false, false));
+    assert(!ReloadReady(1, 1, true, true, true, true));
     Apply(m, Command::Confirm); assert(m.armed);
     Apply(m, Command::Toggle); assert(!m.visible && !m.armed);
     assert(!Apply(m, Command::Confirm).execute);

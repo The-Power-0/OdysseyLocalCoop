@@ -5,7 +5,13 @@
 namespace ocoop::p0lab {
 
 constexpr unsigned kContextCheck = 4;
-constexpr unsigned kMenuCount = kContextCheck + 1;
+constexpr unsigned kReloadCheck = kContextCheck + 1;
+constexpr unsigned kMenuCount = kReloadCheck + 1;
+
+constexpr bool ReloadReady(unsigned entered, unsigned current, bool coop,
+                           bool safe, bool saveIdle, bool pending) {
+    return entered == current && coop && safe && saveIdle && !pending;
+}
 
 enum class Command { Next, Confirm, Toggle };
 struct Menu {

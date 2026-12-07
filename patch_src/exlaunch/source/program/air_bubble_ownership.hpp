@@ -21,8 +21,9 @@ public:
                 entry = {};
     }
 
-    bool Remember(const void* item, context::PlayerContext collector) {
-        if (!item || !ownership::ValidSlot(collector.owner.slot)) return false;
+    // Accepted native nerve transition can be shared even with unknown owner.
+    bool RememberAccepted(const void* item, context::PlayerContext collector) {
+        if (!item) return false;
         Forget(item, collector.generation);
         for (auto& entry : entries_) {
             if (!entry.item || entry.collector.generation != collector.generation) {
@@ -32,15 +33,20 @@ public:
         }
         return false;
     }
+    bool Remember(const void* item, context::PlayerContext collector) {
+        return ownership::ValidSlot(collector.owner.slot) && RememberAccepted(item, collector);
+    }
     bool Remember(const void* item, int slot, unsigned generation) {
         return Remember(item, {ownership::DirectOwner(slot), generation});
     }
 
-    context::PlayerContext TakeContext(const void* item, unsigned generation) {
+    context::PlayerContext TakeContext(const void* item, unsigned generation, bool* accepted = nullptr) {
+        if (accepted) *accepted = false;
         for (auto& entry : entries_) {
             if (item && entry.item == item && entry.collector.generation == generation) {
                 const auto collector = entry.collector;
                 entry = {};
+                if (accepted) *accepted = true;
                 return collector;
             }
         }

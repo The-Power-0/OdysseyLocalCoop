@@ -21,3 +21,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/motion_assist_test.cpp -o /tmp/ocoop-motion-assist-test
           /tmp/ocoop-motion-assist-test
+      - name: Compile and test transition lifecycle
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/transition_policy_test.cpp -o /tmp/ocoop-transition-test
+          /tmp/ocoop-transition-test

@@ -9,6 +9,7 @@
 #include "program/player_ownership.hpp"
 #include "program/player_context.hpp"
 #include "program/warp_window.hpp"
+#include "program/transition_policy.hpp"
 #include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
 #include "program/wardrobe_journal.hpp"
@@ -1010,9 +1011,13 @@ static EventFrame sEvent;
 // may use it to select the animation actor. Never assign boss ownership.
 static EventFrame sLastAcceptedMoon;
 static const void* sP2Moon = nullptr; // compared only; never dereferenced
+#if OCOOP_GAME == 130
+static void ResetTransition();
+#endif
 static void SceneBoundary(const char* reason) {
 #if OCOOP_GAME == 130
     motionassist::Suspend();
+    ResetTransition();
 #endif
     if (ocoop::config::Get().storyOwnershipTrace || ocoop::config::Get().debugMenuEnabled)
         Logging.Log("[OCoop] CONTEXT boundary reason=%s generation=%u->%u event=%u owner=%d",
@@ -4350,47 +4355,67 @@ static void Summon(const players::CaptureView& source, void* recipient) {
 namespace partywarp {
 // Native BindInit commits one rider. Give the partner time to join before
 // advancing either the entrance nerve or its single-rider puppet controller.
-struct Transit {
-    void* entrance{};
-    void* controller{};
-    unsigned generation{};
-    int rider{};
-    ocoop::warp::JoinWindow window{};
-    unsigned age{};
-    bool sawBind{};
-};
-static Transit trip{};
+static void* entrance = nullptr;
+static void* controller = nullptr;
+static ocoop::transition::Engine engine{};
+static bool stageRequestSeen = false;
+using ocoop::transition::Phase;
+using ocoop::transition::Result;
 static std::atomic<void*> waitingEntrance{nullptr}, waitingController{nullptr};
 static void ClearWait() {
     waitingEntrance.store(nullptr, std::memory_order_release);
     waitingController.store(nullptr, std::memory_order_release);
 }
-static bool Current() {
-    return trip.entrance && trip.generation == players::sQuery.generation;
+static void Reset(Result why) {
+    ClearWait();
+    entrance = controller = nullptr;
+    engine.Clear(why);
+    if (why == Result::SceneReset) stageRequestSeen = false;
 }
-static bool Join(void* entrance, int slot) {
-    if (!Current() || entrance != trip.entrance || slot != 1 - trip.rider) return false;
-    trip.window.Join();
-    return true;
+static bool Current() { return engine.Active(players::sQuery.generation); }
+static bool Join(void* actor, int slot) {
+    return actor == entrance && engine.Join(players::sQuery.generation, slot);
 }
-static void Start(void* entrance, int slot, bool pipe) {
-    if (slot < 0 || slot > 1 || Current() || !patch0052::IsTwoPlayer()) return;
+static void Start(void* actor, int slot, bool pipe) {
+    if (slot < 0 || slot > 1 || Current() || stageRequestSeen || !patch0052::IsTwoPlayer()) return;
     if (pipe) {
-        // Preserve the independent 2D valve path. Only join 3D endpoints.
-        const auto src = *reinterpret_cast<const uintptr_t*>((uintptr_t)entrance + 0x118);
-        const auto dst = *reinterpret_cast<const uintptr_t*>((uintptr_t)entrance + 0x110);
+        // Preserve independent native 2D valve behavior.
+        const auto src = *reinterpret_cast<const uintptr_t*>((uintptr_t)actor + 0x118);
+        const auto dst = *reinterpret_cast<const uintptr_t*>((uintptr_t)actor + 0x110);
         if (!IsPtr8(src) || !IsPtr8(dst)) return;
         const auto info = *reinterpret_cast<const uintptr_t*>(dst + 0x118);
         if (!IsPtr8(info) || *reinterpret_cast<const int*>(src + 12) != 0 ||
             *reinterpret_cast<const int*>(info + 12) != 0) return;
     }
-    void* controller = *reinterpret_cast<void**>((uintptr_t)entrance + (pipe ? 0x120 : 0x108));
-    if (!IsPtr8((uintptr_t)controller) ||
-        players::Status(entrance, 1-slot) != players::Availability::Active) return;
-    trip = {entrance, controller, players::sQuery.generation, slot, {}, 0, false};
+    void* nativeController = *reinterpret_cast<void**>((uintptr_t)actor + (pipe ? 0x120 : 0x108));
+    if (!IsPtr8((uintptr_t)nativeController) ||
+        players::Status(actor, 1-slot) != players::Availability::Active ||
+        !engine.Start(players::sQuery.generation, slot, true)) return;
+    entrance = actor;
+    controller = nativeController;
     waitingController.store(controller, std::memory_order_release);
     waitingEntrance.store(entrance, std::memory_order_release);
-    Logging.Log("[OCoop] party warp start rider=%d pipe=%d", slot, pipe);
+    Logging.Log("[OCoop] TRANSITION start rider=%d pipe=%d gen=%u", slot, pipe, engine.generation);
+}
+static void ObserveStage(bool requested) {
+    if (requested && patch0052::IsTwoPlayer()) {
+        if (!stageRequestSeen) {
+            Reset(Result::None);
+            stageRequestSeen = true;
+            engine.ObserveStage(players::sQuery.generation, true, true);
+            Logging.Log("[OCoop] TRANSITION native stage requested gen=%u", players::sQuery.generation);
+        }
+    } else {
+        stageRequestSeen = false;
+        if (engine.phase == Phase::StageRequested) Reset(Result::Invalid);
+    }
+}
+static void Watchdog() {
+    const auto result = engine.Watchdog(players::sQuery.generation);
+    if (result == Result::Timeout) {
+        Logging.Log("[OCoop] TRANSITION watchdog expired; releasing mod coordination only");
+        Reset(result);
+    }
 }
 static bool Place(void* rider, void* follower) {
     if (!rider || !follower || players::CaptureOf(follower).sensor) return false;
@@ -4404,14 +4429,15 @@ HOOK_DEFINE_TRAMPOLINE(UpdateNerve) {
         void* host = *static_cast<void**>(keeper);
         if ((host == waitingEntrance.load(std::memory_order_acquire) ||
              host == waitingController.load(std::memory_order_acquire)) &&
-            host && Current() && trip.window.remaining) {
-            if (host == trip.controller) return;
-            if (host == trip.entrance) {
-                if (!trip.window.TickEntrance()) return;
+            host && Current() && engine.phase == Phase::Joining) {
+            if (host == controller) return;
+            if (host == entrance) {
+                if (!engine.TickEntrance(players::sQuery.generation)) return;
                 ClearWait();
-                void* follower = players::ActorAt(host, 1-trip.rider);
-                if (players::ActorStatus(follower, 1-trip.rider) == players::Availability::Active)
-                    Place(players::ActorAt(host, trip.rider), follower);
+                void* follower = players::ActorAt(host, 1-engine.rider);
+                if (players::ActorStatus(follower, 1-engine.rider) == players::Availability::Active)
+                    Place(players::ActorAt(host, engine.rider), follower);
+                Logging.Log("[OCoop] TRANSITION native release rider=%d", engine.rider);
             }
         }
         Orig(keeper);
@@ -4419,26 +4445,28 @@ HOOK_DEFINE_TRAMPOLINE(UpdateNerve) {
 };
 static bool Control(int slot, void* self, void* partner) {
     if (!Current()) return false;
-    // The free player's control continues while the rider is puppeted.
-    if (slot == trip.rider) return true;
-    const int rider = trip.rider;
-    if (++trip.age > 600 || players::ActorStatus(self, slot) != players::Availability::Active ||
-        players::ActorStatus(partner, rider) != players::Availability::Active) {
-        ClearWait();
-        trip = {};
-        return false;
+    if (!patch0052::IsTwoPlayer()) { Reset(Result::Invalid); return false; }
+    if (engine.phase == Phase::StageRequested) return true;
+    // Keep the native rider in control; the free actor observes bind release.
+    if (slot == engine.rider) return true;
+    const int rider = engine.rider;
+    const bool valid = players::ActorStatus(self, slot) == players::Availability::Active &&
+        players::ActorStatus(partner, rider) == players::Availability::Active;
+    bool bound = false;
+    if (valid) {
+        const auto keeper = *reinterpret_cast<const uintptr_t*>((uintptr_t)partner + 0x1f0);
+        bound = IsPtr8(keeper) && *reinterpret_cast<const void* const*>(keeper + 8);
     }
-    const auto keeper = *reinterpret_cast<const uintptr_t*>((uintptr_t)partner + 0x1f0);
-    const bool bound = IsPtr8(keeper) && *reinterpret_cast<const void* const*>(keeper + 8);
-    if (bound) trip.sawBind = true;
-    if (trip.sawBind && !bound) {
-        if (Place(partner, self)) Logging.Log("[OCoop] party warp exit rider=%d", rider);
-        ClearWait();
-        trip = {};
+    const auto result = engine.Tick(players::sQuery.generation, valid, bound);
+    if (result != Result::None) {
+        if (result == Result::Exit) Place(partner, self);
+        Logging.Log("[OCoop] TRANSITION end rider=%d result=%u", rider, static_cast<unsigned>(result));
+        Reset(result);
     }
-    return true;
+    return Current() || result == Result::Exit;
 }
 } // namespace partywarp
+namespace players { static void ResetTransition() { partywarp::Reset(ocoop::transition::Result::SceneReset); } }
 
 // The native carry controller calls calcPlayerHoldMtx with the sender
 // sensor retained by its accepted hold message. Its nested calcPlayerHoldPos
@@ -4641,9 +4669,9 @@ struct Anchor {
 };
 static Anchor sAnchors[ocoop::p0lab::kAnchorCount] = {};
 static const char* kNames[ocoop::p0lab::kMenuCount] = {
-    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK"
+    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK", "TRANSITION CHECK"
 };
-static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0};
+static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0, 0};
 static const char* sMessage = "UP NEXT, A ARM";
 static char16_t sNameText[48] = {};
 static char16_t sMsgText[48] = {};
@@ -4772,6 +4800,22 @@ static void SetupHealthP2() {
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
 }
 static void Execute(void* p1, void* p2) {
+    if (sMenu.selected == ocoop::p0lab::kTransitionCheck) {
+        const bool ok = ocoop::transition::CheckPolicy();
+#if OCOOP_GAME == 130
+        const bool busy = partywarp::Current();
+        Logging.Log("[OCoop] P0-LAB TRANSITION policy=%d active=%d phase=%u last=%u gen=%u",
+                    ok, busy, static_cast<unsigned>(partywarp::engine.phase),
+                    static_cast<unsigned>(partywarp::engine.last), players::sQuery.generation);
+        sMessage = busy ? "TRANSITION ACTIVE" : (ok ? "TRANSITION PASS" : "TRANSITION FAIL");
+#else
+        sMessage = ok ? "POLICY PASS (HOST ONLY)" : "TRANSITION FAIL";
+#endif
+        return;
+    }
+#if OCOOP_GAME == 130
+    if (partywarp::Current()) { sMessage = "TRANSITION ACTIVE"; return; }
+#endif
     if (sMenu.selected == ocoop::p0lab::kReloadCheck) {
         // Read-only preflight. Native same-stage reload remains disabled
         // until the previously failing scene teardown path is reproduced.
@@ -5891,6 +5935,14 @@ HOOK_DEFINE_TRAMPOLINE(Patch0004CoopCameraMidpoint) {
 
         const auto isActiveDemo =
             OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+#if OCOOP_GAME == 130
+        if (partywarp::Current()) {
+#if PATCH_0008_ENABLED
+            patch0008::Reset();
+#endif
+            return;
+        }
+#endif
         if (isActiveDemo((const void*)tracked) || isActiveDemo(partner)) {
 #if PATCH_0008_ENABLED
             patch0008::Reset();
@@ -6367,7 +6419,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             const bool solo = !patch0052::IsTwoPlayer() && selfIdx == 0;
             const bool portsOk = motionPorts.first == 0 &&
                 (solo || (motionPorts.second == 1 && motionPorts.Distinct(players::sQuery.generation)));
-            const bool active = portsOk && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
+            const bool active = portsOk && !partywarp::Current() && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
                 crazycap::shopPort.load(std::memory_order_relaxed) < 0 &&
                 !crazycap::p2Closet &&
                 players::ActorStatus(self, selfIdx) == players::Availability::Active &&
@@ -7086,6 +7138,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
                 pending.context.Current(players::sQuery.generation)) {
                 const pylon::ScopedRiderLookup useP2(pending.playerHolder);
                 const auto ret = Orig(holder, scene);
+                if (pending.context.Current(players::sQuery.generation)) partywarp::ObserveStage(pylon::StageChangeRequested(holder));
                 Logging.Log("[OCoop] Spark Pylon native stage handoff rider=P2 result=%lu", ret);
                 return ret;
             }
@@ -7097,6 +7150,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
         uintptr_t h = (uintptr_t)holder;
         if (!IsPtr8(h) || !IsPtr8((uintptr_t)scene))
             return ret;
+#if OCOOP_GAME == 130
+        partywarp::ObserveStage(*(char*)(h + 0x49) != 0);
+        partywarp::Watchdog();
+#endif
         if (*(char*)(h + 0x49) != 0) { /* change already requested this frame */
             // P0 #2/#3: differentiate a native stage-change request from
             // the additional P2 area-poll path below. Existing hook only
@@ -7143,6 +7200,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
         const players::EventScope event(players::sEvent, players::sQuery.generation, snapshot);
         findAreaAndChange(accessor, p2, nullptr);
         if (!context.Current(players::sQuery.generation)) return ret;
+#if OCOOP_GAME == 130
+        partywarp::ObserveStage(*(char*)(h + 0x49) != 0);
+#endif
         players::TraceEvent(snapshot, *(char*)(h + 0x49) != 0);
         static unsigned n = 0;
         if (n < 8) {

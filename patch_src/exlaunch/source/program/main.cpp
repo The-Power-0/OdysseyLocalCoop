@@ -4277,6 +4277,60 @@ static const char* StatusName(Availability state) {
 } // namespace players
 
 #if OCOOP_GAME == 130
+namespace uproot {
+// Reserve one independently constructed Senobi during placement, on the
+// stage heap. The native generator likewise initializes its child, parks it
+// with makeActorDead and later calls Senobi::rebirth. No live actor is copied.
+static std::atomic<void*> reserve{nullptr};
+static std::atomic_flag allocated = ATOMIC_FLAG_INIT;
+HOOK_DEFINE_TRAMPOLINE(StageInit) {
+    static void Callback(void* scene, const void* info) {
+        reserve.store(nullptr, std::memory_order_release);
+        allocated.clear(std::memory_order_release);
+        Orig(scene, info);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(Initialize) {
+    static void Callback(void* actor, const void* info) {
+        Orig(actor, info);
+        if (allocated.test_and_set(std::memory_order_acq_rel)) return;
+        auto create = OcoopFn<void* (*)(const char*)>(0x460260);
+        auto initUnplaced = OcoopFn<void (*)(void*, const void*)>(0x661240);
+        void* spare = create("Senobi");
+        if (!spare) return;
+        // Mirror SenobiGeneratePoint::init's child (no placement respawner).
+        *reinterpret_cast<unsigned char*>((uintptr_t)spare + 0x144) = 0;
+        initUnplaced(spare, info);
+        OcoopFn<void (*)(void*)>(0x163bd0)(spare);
+        reserve.store(spare, std::memory_order_release);
+    }
+};
+static void Summon(const players::CaptureView& source, void* recipient) {
+    void* spare = reserve.load(std::memory_order_acquire);
+    if (!spare || !source.controlled || !source.sensor || source.controlled == spare) return;
+    const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+    // Match the actual Uproot vtable from its native actor factory.
+    if (*static_cast<const uintptr_t*>(source.controlled) != base + 0x11ecdf0) return;
+    auto sceneInfo = OcoopFn<const void* (*)(const void*)>(PatchOffsets::AlGetActorSceneInfo);
+    const auto* recipientScene = static_cast<const unsigned char*>(sceneInfo(recipient));
+    const auto* spareScene = static_cast<const unsigned char*>(sceneInfo(spare));
+    if (!recipientScene || !spareScene ||
+        *reinterpret_cast<const void* const*>(recipientScene + 0x58) !=
+        *reinterpret_cast<const void* const*>(spareScene + 0x58)) return;
+    const float* pos = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans)(recipient);
+    const float* rotation = OcoopFn<const float* (*)(const void*)>(0x66dc00)(recipient);
+    if (!pos || !rotation) return;
+    if (OcoopFn<bool (*)(const void*)>(PatchOffsets::ActorIsDead)(spare)) {
+        OcoopFn<void (*)(void*, const float*, const float*)>(0x1646b0)(spare, pos, rotation);
+    } else {
+        // Reuse the spare after release. Both live capture keepers are checked
+        // at the caller before a spare can move.
+        OcoopFn<void (*)(void*, const float*)>(PatchOffsets::AlSetTrans)(spare, pos);
+    }
+    Logging.Log("[OCoop] Uproot summoned for independent capture");
+}
+} // namespace uproot
+
 namespace partywarp {
 // Native BindInit commits one rider. Give the partner time to join before
 // advancing either the entrance nerve or its single-rider puppet controller.
@@ -4290,6 +4344,11 @@ struct Transit {
     bool sawBind{};
 };
 static Transit trip{};
+static std::atomic<void*> waitingEntrance{nullptr}, waitingController{nullptr};
+static void ClearWait() {
+    waitingEntrance.store(nullptr, std::memory_order_release);
+    waitingController.store(nullptr, std::memory_order_release);
+}
 static bool Current() {
     return trip.entrance && trip.generation == players::sQuery.generation;
 }
@@ -4313,6 +4372,8 @@ static void Start(void* entrance, int slot, bool pipe) {
     if (!IsPtr8((uintptr_t)controller) ||
         players::Status(entrance, 1-slot) != players::Availability::Active) return;
     trip = {entrance, controller, players::sQuery.generation, slot, {}, 0, false};
+    waitingController.store(controller, std::memory_order_release);
+    waitingEntrance.store(entrance, std::memory_order_release);
     Logging.Log("[OCoop] party warp start rider=%d pipe=%d", slot, pipe);
 }
 static bool Place(void* rider, void* follower) {
@@ -4324,11 +4385,14 @@ static bool Place(void* rider, void* follower) {
 }
 HOOK_DEFINE_TRAMPOLINE(UpdateNerve) {
     static void Callback(void* keeper) {
-        if (Current() && trip.window.remaining) {
-            void* host = *static_cast<void**>(keeper);
+        void* host = *static_cast<void**>(keeper);
+        if ((host == waitingEntrance.load(std::memory_order_acquire) ||
+             host == waitingController.load(std::memory_order_acquire)) &&
+            host && Current() && trip.window.remaining) {
             if (host == trip.controller) return;
             if (host == trip.entrance) {
                 if (!trip.window.TickEntrance()) return;
+                ClearWait();
                 void* follower = players::ActorAt(host, 1-trip.rider);
                 if (players::ActorStatus(follower, 1-trip.rider) == players::Availability::Active)
                     Place(players::ActorAt(host, trip.rider), follower);
@@ -4344,6 +4408,7 @@ static bool Control(int slot, void* self, void* partner) {
     const int rider = trip.rider;
     if (++trip.age > 600 || players::ActorStatus(self, slot) != players::Availability::Active ||
         players::ActorStatus(partner, rider) != players::Availability::Active) {
+        ClearWait();
         trip = {};
         return false;
     }
@@ -4352,6 +4417,7 @@ static bool Control(int slot, void* self, void* partner) {
     if (bound) trip.sawBind = true;
     if (trip.sawBind && !bound) {
         if (Place(partner, self)) Logging.Log("[OCoop] party warp exit rider=%d", rider);
+        ClearWait();
         trip = {};
     }
     return true;
@@ -4895,6 +4961,7 @@ namespace separationbubble {
         unsigned cooldown;
         bool destinationBlocked;
         bool bumpersHeld;
+        bool triggersHeld;
         bool manualAfterUncapture;
         float previousPosition[3];
         bool hasPreviousPosition;
@@ -6302,11 +6369,15 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
 #if OCOOP_GAME == 130
         const auto ports = players::ControllerPorts();
         const int port = selfIdx == 0 ? ports.first : ports.second;
-        const bool held = selfIdx < 2 && ports.Distinct(players::sQuery.generation) &&
-            OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected)(port) &&
-            OcoopFn<bool (*)(int)>(0x5d0fd0)(port) && OcoopFn<bool (*)(int)>(0x5d1080)(port);
+        const bool connected = selfIdx < 2 && ports.Distinct(players::sQuery.generation) &&
+            OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected)(port);
+        const bool held = connected && OcoopFn<bool (*)(int)>(0x5d0fd0)(port) && OcoopFn<bool (*)(int)>(0x5d1080)(port);
         manual = held && !state.bumpersHeld;
         state.bumpersHeld = held;
+        const bool triggers = connected && OcoopFn<bool (*)(int)>(0x5d0e70)(port) &&
+            OcoopFn<bool (*)(int)>(0x5d0f20)(port);
+        const bool summon = triggers && !state.triggersHeld;
+        state.triggersHeld = triggers;
 #endif
         const unsigned holdFrames = ocoop::config::BubbleHoldFrames();
         const unsigned cooldownFrames = ocoop::config::BubbleCooldownFrames();
@@ -6352,6 +6423,12 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             return;
         }
          
+#if OCOOP_GAME == 130
+        if (summon && !manual && (bool(selfHack) != bool(partnerHack)) &&
+            players::ActorStatus(self, selfIdx) == players::Availability::Active &&
+            players::ActorStatus(partner, partnerIdx) == players::Availability::Active)
+            uproot::Summon(selfHack ? selfCapture : partnerCapture, selfHack ? partner : self);
+#endif
         (void)partnerHack;
 
         const float* sp = getTrans((const void*)player);
@@ -8204,6 +8281,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     Patch0017TryGetPlayerRedirect::InstallAtOffset(
         PatchOffsets::PlayerHolderTryGetPlayer);
 #if OCOOP_GAME == 130
+    uproot::StageInit::InstallAtOffset(PatchOffsets::StageSceneInit);
+    uproot::Initialize::InstallAtOffset(0x163410);
     partywarp::UpdateNerve::InstallAtOffset(0x6c7650);
     CarryPose::InstallAtOffset(0x516ad0);
     airbubble::Install();

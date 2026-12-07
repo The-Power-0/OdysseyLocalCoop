@@ -63,4 +63,4 @@ The completion build is not a stable release until runtime gates pass. The resol
 | Manual bubble | On separate controllers press L and R together on P1, then on P2. Check one bubble per press and no HP cost. Repeat near one another and with an unsafe landing spot. |
 | Compatibility | Check a 2D valve independently as each player, a stage-changing door, solo entry and a scene reload. |
 
-Capture duplication with ZL + ZR remains open. For the Wooded Uproot, both controllers need independently registered actors with independent movement, release and respawn.
+In Wooded, capture the lowest Uproot with either player. Press ZL + ZR together on either controller. The free player should see a second Uproot at their location and can capture it with their own cap. Check independent stretching, release, repeat presses, stage reload and both controller orders. Other captures and automatic takeover remain open.

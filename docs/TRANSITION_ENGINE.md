@@ -1,4 +1,4 @@
-# Alpha 15 test candidate: shared transition lifecycle
+# Alpha 15: shared transition lifecycle
 
 Based on Alpha 14 (c037d10). Primary target: Odyssey 1.4.1 original Switch executable in Ryujinx. No new executable offsets or hooks; existing validated entry points are reused.
 
@@ -27,4 +27,4 @@ Based on Alpha 14 (c037d10). Primary target: Odyssey 1.4.1 original Switch execu
 | Lab context, reload preflight, transition check | Two-confirm actions; no native reload or save mutation |
 | Health, oxygen, Crazy Cap, Moon/carry | Alpha 14 regression checks |
 
-Capture redacted logs containing TRANSITION and P0-LAB TRANSITION. Mark PASS/FAIL/BLOCKED per case. If native load hangs, do not interpret watchdog release as successful recovery. Roll back by replacing the candidate mod with Alpha 14, not stacking versions.
+Capture redacted logs containing TRANSITION and P0-LAB TRANSITION. Mark PASS/FAIL/BLOCKED per case. If native load hangs, do not interpret watchdog release as successful recovery. Roll back by replacing the prerelease mod with Alpha 14, not stacking versions.

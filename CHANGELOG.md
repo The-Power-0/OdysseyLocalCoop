@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0-alpha.15-test.1
+## v0.1.0-alpha.15
 
 - Introduce generation-scoped transition coordination, native stage request observation, bounded watchdog, camera/recovery guards and a read-only Development Lab transition check. Gameplay validation pending.
 

@@ -1,5 +1,12 @@
-## Alpha 15 Test 1 — Transition coordination candidate
+## Alpha 15 — Unified Transition Engine
 
-Target: Odyssey 1.4.1 on Ryujinx. Generation-scoped 3D party warps, native stage request observation, camera and recovery suppression, poll watchdog, and Development Lab transition check. Existing Alpha 14 motion presets and interaction adapters retained. All ten host test suites pass locally; native package and gameplay validation are pending. Read docs/TRANSITION_ENGINE.md for installation, rollback and regression checklist.
+**Experimental prerelease for Super Mario Odyssey 1.4.1 on Ryujinx.**
 
-Do not stack installs. Watchdog releases only mod gates; it cannot guarantee recovery from a native loading hang. This is an unpublished test candidate.
+- Coordinates native 3D door and pipe entry with a partner join window and scene-generation-scoped transaction.
+- Observes native stage travel while suppressing interfering mod camera/recovery/input behavior; retains native 2D pipe behavior.
+- Adds a bounded watchdog for mod-owned coordination and a read-only TRANSITION CHECK in Development Lab.
+- Retains Alpha 14 Motion Assist and existing health, oxygen, wardrobe and interaction fixes.
+
+All ten host regression suites pass. Release automation builds and verifies the native package before publishing; in-game verification remains pending. The watchdog cannot repair a native loading hang. See the [transition validation checklist](docs/TRANSITION_ENGINE.md).
+
+Back up your saves, replace the full prior OdysseyTogether mod folder with the attached Ryujinx ZIP (do not stack), and keep Alpha 14 as a rollback.

@@ -2,7 +2,7 @@ name: Publish OdysseyTogether release
 
 on:
   push:
-    branches: ['release/v0.1.0-alpha.14']
+    branches: ['release/v0.1.0-alpha.15']
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
       - name: Run ownership, health, recovery, motion and guide host tests
         run: |
           set -e
-          for test in wardrobe_policy player_ownership player_health recovery_policy air_bubble_ownership player_context p0_test_lab motion_assist; do
+          for test in wardrobe_policy player_ownership player_health recovery_policy air_bubble_ownership player_context p0_test_lab motion_assist transition_policy; do
             g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/"${test}_test.cpp" -o "/tmp/${test}-test"
             "/tmp/${test}-test"
           done

@@ -25,3 +25,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/transition_policy_test.cpp -o /tmp/ocoop-transition-test
           /tmp/ocoop-transition-test
+      - name: Compile and test interaction and cinematic policy
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/interaction_policy_test.cpp -o /tmp/ocoop-interaction-test
+          /tmp/ocoop-interaction-test

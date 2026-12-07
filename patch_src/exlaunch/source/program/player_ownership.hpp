@@ -59,7 +59,7 @@ Owner ResolveRelated(const void* sender, int count, Lookup lookup) {
 // Semantic event ownership is independent of the native query redirect.
 // A Moon or capture can have a known initiator without redirecting any native
 // P1 queries. Only an explicitly reviewed hook may install a QueryScope.
-enum class EventKind { None, Pipe, Painting, Moon, Capture, CaptureEnd, Door, Boss, Cinematic, Shop, Wardrobe, Map, Transition };
+enum class EventKind { None, Pipe, Painting, Moon, Capture, CaptureEnd, Door, Boss, Cinematic, Shop, Wardrobe, Map, Transition, Carry, Talk };
 struct EventFrame {
     EventKind kind = EventKind::None;
     Owner owner{};

@@ -5,6 +5,11 @@ using ocoop::p0lab::Command;
 using ocoop::p0lab::Apply;
 
 int main() {
+    static_assert(ocoop::p0lab::UsesAnchor(0));
+    static_assert(ocoop::p0lab::UsesAnchor(3));
+    static_assert(!ocoop::p0lab::UsesAnchor(ocoop::p0lab::kContextCheck));
+    static_assert(!ocoop::p0lab::UsesAnchor(ocoop::p0lab::kReloadCheck));
+    static_assert(!ocoop::p0lab::UsesAnchor(999));
     Menu m{};
     assert(m.selected == 0 && m.visible && !m.armed);
     assert(!Apply(m, Command::Confirm).execute && m.armed);

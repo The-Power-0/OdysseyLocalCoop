@@ -28,7 +28,7 @@ struct ActorIdentity {
     const void* cap = nullptr;
     const void* capture = nullptr;
 };
-enum class Source { Unknown, Actor, Cap, Capture };
+enum class Source { Unknown, Actor, Cap, Capture, Controller, Proximity };
 struct Owner {
     int slot = kUnknown;
     Source source = Source::Unknown;
@@ -59,7 +59,7 @@ Owner ResolveRelated(const void* sender, int count, Lookup lookup) {
 // Semantic event ownership is independent of the native query redirect.
 // A Moon or capture can have a known initiator without redirecting any native
 // P1 queries. Only an explicitly reviewed hook may install a QueryScope.
-enum class EventKind { None, Pipe, Painting, Moon, Capture, CaptureEnd, Door, Boss, Cinematic };
+enum class EventKind { None, Pipe, Painting, Moon, Capture, CaptureEnd, Door, Boss, Cinematic, Shop, Wardrobe, Map, Transition };
 struct EventFrame {
     EventKind kind = EventKind::None;
     Owner owner{};
@@ -78,6 +78,10 @@ public:
         : current_(current), generation_(generation), previous_(current),
           entered_(generation) {
         current_ = {kind, owner, generation};
+    }
+    EventScope(EventFrame& current, const unsigned& generation, EventFrame event)
+        : current_(current), generation_(generation), previous_(current), entered_(generation) {
+        current_ = event.generation == generation ? event : EventFrame{event.kind, {}, generation};
     }
     ~EventScope() {
         if (generation_ == entered_) current_ = previous_;

@@ -14,8 +14,7 @@ struct PlayerContext {
         return generation == current && ownership::ValidSlot(owner.slot)
             ? owner.slot : kUnknown;
     }
-
-
+    constexpr bool Current(unsigned current) const { return generation == current; }
 };
 
 // All native lookups in a resolution must belong to the same scene, not just
@@ -25,6 +24,82 @@ PlayerContext ResolveContext(const unsigned& generation, Resolve resolve) {
     const unsigned entered = generation;
     const Owner owner = resolve();
     return {entered == generation ? owner : Owner{}, entered};
+}
+
+// A stack-local snapshot of the native registry. Never store this across
+// callbacks; only PlayerContext (values) may survive a native event.
+template<class Actor> struct Roster {
+    Actor actors[ownership::kSlotCount]{};
+    unsigned generation = 0;
+    bool valid = false;
+
+    Actor At(int slot, unsigned current) const {
+        return valid && generation == current && ownership::ValidSlot(slot)
+            ? actors[slot] : Actor{};
+    }
+    PlayerContext ContextFor(Actor actor, unsigned current) const {
+        return {ownership::DirectOwner(ownership::ResolveSlot(actor,
+            ownership::kSlotCount, [&](int i) { return At(i, current); })), generation};
+    }
+    int PartnerSlot(Actor actor, unsigned current) const {
+        const int self = ContextFor(actor, current).Slot(current);
+        if (self == kUnknown) return kUnknown;
+        for (int i = 0; i < ownership::kSlotCount; ++i)
+            if (i != self && At(i, current) && At(i, current) != actor) return i;
+        return kUnknown;
+    }
+};
+
+template<class Actor, class Lookup>
+Roster<Actor> ReadRoster(const unsigned& generation, int count, Lookup lookup) {
+    Roster<Actor> result{};
+    result.generation = generation;
+    if (count < 0 || count > ownership::kSlotCount) return result;
+    for (int i = 0; i < count; ++i) {
+        if (result.generation != generation) return result;
+        result.actors[i] = lookup(i);
+        for (int j = 0; j < i; ++j)
+            if (result.actors[i] && result.actors[i] == result.actors[j]) return result;
+    }
+    result.valid = result.generation == generation;
+    return result;
+}
+
+// Controller ports are not holder slots; reject ambiguous/disconnected
+// mappings instead of letting P2 steal P1's controller on reconnect.
+struct Ports {
+    int first = -1, second = -1;
+    unsigned generation = 0;
+    constexpr bool Distinct(unsigned current) const {
+        return generation == current && first >= 0 && second >= 0 && first != second;
+    }
+    constexpr PlayerContext Resolve(int port, unsigned current) const {
+        if (generation != current || port < 0 || (first == port && second == port))
+            return {{}, generation};
+        return {{port == first ? 0 : port == second ? 1 : kUnknown,
+                 port == first || port == second ? ownership::Source::Controller : ownership::Source::Unknown}, generation};
+    }
+    constexpr int PortFor(PlayerContext context, unsigned current) const {
+        const int slot = context.Slot(current);
+        const int port = slot == 0 ? first : slot == 1 ? second : -1;
+        return slot != kUnknown && Resolve(port, current).Slot(current) == slot ? port : -1;
+    }
+};
+
+constexpr ownership::EventFrame Event(PlayerContext context, ownership::EventKind kind) {
+    return {kind, context.owner, context.generation};
+}
+constexpr PlayerContext Accepted(ownership::EventFrame event, unsigned current, bool accepted) {
+    return {ownership::AcceptedSlot(event, current, accepted) == kUnknown ? Owner{} : event.owner,
+            event.generation};
+}
+
+// Non-authoritative distance selection, only for adapters with no native
+// sender (talk prompts and anonymous reward countup). Ties preserve P1.
+constexpr PlayerContext Nearest(unsigned generation, bool first, float d1,
+                                bool second, float d2, bool requireBoth) {
+    if ((requireBoth && (!first || !second)) || (!first && !second)) return {{}, generation};
+    return {{second && (!first || d2 < d1) ? 1 : 0, ownership::Source::Proximity}, generation};
 }
 
 enum class Effect { Native, PrivateP2, Skip, Shared };

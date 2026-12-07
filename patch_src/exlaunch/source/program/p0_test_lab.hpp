@@ -4,9 +4,11 @@
 // Game-specific rendering, controllers and actions live in main.cpp.
 namespace ocoop::p0lab {
 
-constexpr unsigned kContextCheck = 4;
+constexpr unsigned kAnchorCount = 4;
+constexpr unsigned kContextCheck = kAnchorCount;
 constexpr unsigned kReloadCheck = kContextCheck + 1;
 constexpr unsigned kMenuCount = kReloadCheck + 1;
+constexpr bool UsesAnchor(unsigned index) { return index < kAnchorCount; }
 
 constexpr bool ReloadReady(unsigned entered, unsigned current, bool coop,
                            bool safe, bool saveIdle, bool pending) {

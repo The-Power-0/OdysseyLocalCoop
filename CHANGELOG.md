@@ -2,6 +2,15 @@
 
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
+## v0.1.0-alpha.13 — Player Context & Co-op Interactions
+
+- Extended the centralized player context across recovery, camera, captures, pickups, shops, controllers and transitions.
+- Added an experimental 3D pipe and door partner join window with entrance/exit placement and separation-bubble suppression.
+- Enabled experimental P2 door ownership routing in the bundled settings.
+- Scoped nested Moon celebration and carried-item pose helpers to the actual player.
+- Added L + R manual bubble requests and ZL + ZR Uproot summoning for independent capture.
+- Expanded regression checks. Native gameplay validation is pending.
+
 ## v0.1.0-alpha.12 — Core Player Architecture (test prerelease)
 
 - Centralized scene-generation-aware player resolution for health, oxygen and event diagnostics.

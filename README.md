@@ -10,7 +10,9 @@ OdysseyTogether is a shared-screen local co-op mod for Super Mario Odyssey. Play
 
 - Two independently controlled characters with configurable P2 appearance.
 - Two-player Crazy Cap shops and wardrobes. The player who opens a menu controls it. P2 starts with the Luigi cap and outfit and can change either piece independently.
-- Shared camera with adaptive zoom and partner-directed recovery bubbles.
+- Shared camera with adaptive zoom and partner-directed recovery bubbles. Press **L + R (LB + RB on Xbox)** to request manual recovery.
+- Experimental group travel through 3D pipes and doors, including a short partner join window.
+- Experimental Uproot assistance with **ZL + ZR (LT + RT on Xbox)** to summon a second Uproot for normal capture.
 - Separate player health, damage and recovery systems.
 - Shared underwater oxygen refills: one air bubble replenishes both active players. Shared Life-Up Hearts. (Alpha.12 candidates; gameplay retest pending.)
 - Native pause-menu switching between one and two players.
@@ -32,7 +34,7 @@ To upgrade, replace the previous mod folder rather than layering multiple versio
 
 ## Configuration
 
-Edit the installed `OdysseyTogether/romfs/OCoop/settings.ini` with Ryujinx closed. Settings control camera behavior, P2 appearance, recovery timing, optional competitions and developer tools. Two-player Crazy Cap is enabled by default. The development menu and detailed wardrobe tracing are off.
+Edit the installed `OdysseyTogether/romfs/OCoop/settings.ini` with Ryujinx closed. Settings control camera behavior, P2 appearance, recovery timing, optional competitions and developer tools. Two-player Crazy Cap is enabled by default. The development menu and detailed wardrobe tracing are off. Alpha.13 enables experimental door ownership by default in the bundled settings. See the [interaction regression checklist](docs/PLAYER_CONTEXT_COMPLETION.md) for current gameplay validation.
 
 ### Transferring a save
 

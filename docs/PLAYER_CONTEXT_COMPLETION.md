@@ -1,6 +1,6 @@
-# Player Context Resolver — completion test 1
+# Player Context Resolver — Alpha.13 regression checklist
 
-Base: alpha.12. This branch is a non-release validation candidate. It does not disable native saving or introduce new executable offsets, trampoline hooks, or save schema changes.
+Base: alpha.12. Alpha.13 includes the resolver completion and experimental interaction hooks from Context Test 2. Native saving remains enabled.
 
 ## Resolver contract
 
@@ -20,12 +20,12 @@ Base: alpha.12. This branch is a non-release validation candidate. It does not d
 | Moon / coin | accepted context with source; 3D Moon aliases allowed; repeat Moon rewards generation-bound; proximity clearly labeled for native anonymous countups |
 | NPC / wardrobe | shared distance policy, holder-verified scoped routing, accepted request generation guard |
 | Controllers / shop / map | distinct live port mapping, existing route guards; map owner unknown unless proven |
-| Stage / pylon | confirmed native holder + generation-bound transition events; no speculative boss or warp state writes |
+| Stage / pylon | confirmed native holder + generation-bound transition events; group 3D pipe and door join window; boss and checkpoint progression remain open |
 | Development Lab | expanded PLAYER CONTEXT check, fixed RELOAD CHECK indexing; never disables save or performs native reload |
 
 ## Install and test
 
-Use the CI-generated 1.4.1 Ryujinx ZIP for this branch, replace both exefs and romfs together, back up save, and keep alpha.12 available for rollback. Run once with debug menu off (normal play), then enable `debug.menu.enabled=1` and the existing story ownership trace in settings.ini for diagnosis. Do not enable experimental door routing for the baseline.
+Use the Alpha.13 1.4.1 Ryujinx release ZIP, replace both exefs and romfs together, back up save, and keep alpha.12 available for rollback. Run once with debug menu off (normal play), then enable `debug.menu.enabled=1` and the existing story ownership trace in settings.ini for diagnosis. The bundled settings enable experimental door routing. Test with this setting enabled, and record any comparison with it disabled separately.
 
 Report PASS/FAIL/UNTESTED and attach the Ryujinx log for failures. Avoid uploading game executables, keys or save files.
 

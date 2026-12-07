@@ -1,10 +1,11 @@
 # Known issues
 
-These limitations include historical reports and current open gates for `v0.1.0-alpha.12`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
+These limitations include historical reports and current open gates for `v0.1.0-alpha.13`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
 
-## Alpha.12 runtime validation gates
+## Alpha.13 runtime validation gates
 
-- One shared oxygen award, P2 Moon celebration and Moe-Eye sunglasses visibility need in-game verification.
+- Shared oxygen awards, P2 Moon celebration, Moe-Eye sunglasses visibility and carried-item ownership need in-game verification.
+- Group 3D pipe/door travel, the Lake swimsuit door, manual recovery and Uproot summoning need two-controller validation. General capture duplication and automatic takeover remain open.
 - Sand boss completion with P2 down and checkpoint warp white-screen freezes remain unresolved. New stage/demo guards and trace logging support investigation but are not confirmed fixes.
 - Native Development Lab scenario reload remains disabled after earlier runtime failure; RELOAD CHECK only reports prerequisites.
 - Retest previously validated health, wardrobe, capture, Spark Pylon, recovery and mode-switch paths before calling this stable.
@@ -16,7 +17,7 @@ These limitations include historical reports and current open gates for `v0.1.0-
 
 ## Platform and setup
 
-- **The published alpha.12 package targets the original 1.4.1 Switch executable in Ryujinx.** Other revisions must not use this package.
+- **The published alpha.13 package targets the original 1.4.1 Switch executable in Ryujinx.** Other revisions must not use this package.
 - **Start co-op from the pause menu.** Choose `Two Players` to add P2 and `One Player` to return to solo play. The mod uses these menu actions but keeps Odyssey's Mario-and-Cappy Separate Play behavior disabled internally.
 - **Physical Switch support remains experimental.** The package now installs ExLaunch's generated `main.npdm`, and Cascade-to-Sand travel has completed successfully on actual hardware, but broader hardware coverage is still limited.
 - **Competition is optional and disabled by default.** The HUD is bundled, but some scoring paths and persistence behavior remain incomplete.

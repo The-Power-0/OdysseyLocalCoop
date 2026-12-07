@@ -2,7 +2,7 @@ name: Publish OdysseyTogether release
 
 on:
   push:
-    branches: ['release/v0.1.0-alpha.12']
+    branches: ['release/v0.1.0-alpha.13']
 
 permissions:
   contents: write

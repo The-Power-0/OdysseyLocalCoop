@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.0-alpha.15-test.1
+
+- Introduce generation-scoped transition coordination, native stage request observation, bounded watchdog, camera/recovery guards and a read-only Development Lab transition check. Gameplay validation pending.
+
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
 ## v0.1.0-alpha.14 — Experimental Motion Assist

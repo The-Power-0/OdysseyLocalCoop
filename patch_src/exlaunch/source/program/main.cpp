@@ -10,6 +10,7 @@
 #include "program/player_context.hpp"
 #include "program/warp_window.hpp"
 #include "program/transition_policy.hpp"
+#include "program/interaction_policy.hpp"
 #include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
 #include "program/wardrobe_journal.hpp"
@@ -1010,9 +1011,10 @@ static EventFrame sEvent;
 // Accepted Moon correlation; only the exact build-checked GetShine adapter
 // may use it to select the animation actor. Never assign boss ownership.
 static EventFrame sLastAcceptedMoon;
-static const void* sP2Moon = nullptr; // compared only; never dereferenced
+static ocoop::interaction::MoonLedger sMoonLedger{};
 #if OCOOP_GAME == 130
 static void ResetTransition();
+static bool TransitionActive();
 #endif
 static void SceneBoundary(const char* reason) {
 #if OCOOP_GAME == 130
@@ -1026,13 +1028,13 @@ static void SceneBoundary(const char* reason) {
     Invalidate(sQuery);
     sEvent = {};
     sEvent.generation = sQuery.generation;
-    sP2Moon = nullptr;
+    sMoonLedger.Reset();
     sLastAcceptedMoon = {};
     sLastAcceptedMoon.generation = sQuery.generation;
 }
 static void TraceEvent(const EventFrame& event, bool accepted) {
     if (!ocoop::config::Get().debugMenuEnabled && !ocoop::config::Get().storyOwnershipTrace) return;
-    static unsigned counts[static_cast<unsigned>(EventKind::Transition) + 1]{};
+    static unsigned counts[static_cast<unsigned>(EventKind::Talk) + 1]{};
     const unsigned kind = static_cast<unsigned>(event.kind);
     if (kind == 0 || kind >= sizeof(counts) / sizeof(counts[0]) || counts[kind] >= 48) return;
     ++counts[kind];
@@ -1273,6 +1275,17 @@ static ocoop::wardrobe::Name oldHat, oldBody;
 static std::atomic<int> shopPort{-1};
 static int talkPort = -1;
 static unsigned talkGeneration = 0;
+static players::PlayerContext talkOwner{};
+static int talkOwnerPort = -1;
+static unsigned talkGrace = 0;
+static bool talkDemoSeen = false;
+static void ClearTalkOwner() {
+    talkPort = -1;
+    talkOwner = {};
+    talkOwnerPort = -1;
+    talkGrace = 0;
+    talkDemoSeen = false;
+}
 static const void* shopLayout = nullptr;
 
 static unsigned lastButtons = 0, quietTicks = 2;
@@ -1308,10 +1321,15 @@ static void TalkStarted() {
     const bool first = PressedA(p1), second = PressedA(p2);
     const unsigned now = unsigned(first) | (unsigned(second) << 1);
     const unsigned buttons = now ? now : (quietTicks <= 1 ? lastButtons : 0u);
-    const auto owner = ports.Resolve(buttons == 2 && Connected(p2) ? p2 : -1, players::sQuery.generation);
+    const auto owner = ocoop::interaction::TalkOwner(ports, players::sQuery.generation,
+                                                      buttons, Connected(p1), Connected(p2));
+    talkOwner = owner;
+    talkOwnerPort = ports.PortFor(owner, players::sQuery.generation);
+    talkGrace = 2;
+    talkDemoSeen = false;
     talkPort = owner.Slot(players::sQuery.generation) == 1 ? p2 : -1;
     talkGeneration = owner.generation;
-    players::TraceEvent(ocoop::context::Event(owner, players::EventKind::Shop), talkPort >= 0);
+    players::TraceEvent(ocoop::context::Event(owner, players::EventKind::Talk), talkOwnerPort >= 0);
     Logging.Log("[OCoop] CRAZYCAP talk start A=%d/%d chosen-port=%d", first, second, talkPort);
 }
 static bool Writable(uintptr_t address, size_t length) {
@@ -1495,7 +1513,7 @@ static void SceneStart() {
     outfit = {};
     pendingHat = {};
     shopPort.store(-1);
-    talkPort = -1;
+    ClearTalkOwner();
     talkGeneration = recoverGeneration = healthyFrames = elapsed = 0;
     shopLayout = nullptr;
     requestType = 0;
@@ -1530,9 +1548,13 @@ static void Control(void* p1, void* p2) {
             shopPort.store(-1);
         }
     }
-    if (talkPort >= 0 && !shopLayout && !demo(p1) && !demo(p2)) {
-        talkPort = -1;
-        shopPort.store(-1);
+    if (talkOwnerPort >= 0 && !shopLayout) {
+        const bool active = demo(p1) || demo(p2);
+        if (active) talkDemoSeen = true;
+        else if (talkDemoSeen || !talkGrace) {
+            ClearTalkOwner();
+            if (!p2Closet) shopPort.store(-1);
+        } else --talkGrace;
     }
     if (!recoverGeneration || recoverGeneration != players::sQuery.generation) return;
     if (++elapsed > 900) { recoverGeneration = 0; return; }
@@ -1569,7 +1591,7 @@ static void ShopClose(void* actor) {
     shopLayout = nullptr;
     shopSelectionPending = false;
     shopPort.store(-1);
-    talkPort = -1;
+    ClearTalkOwner();
 }
 } // namespace crazycap
 #endif
@@ -3397,14 +3419,25 @@ template<ptrdiff_t Entry>
 struct MoonState : exl::hook::impl::TrampolineHook<MoonState<Entry>> {
     static void Callback(void* state) {
         const auto generation = players::sQuery.generation;
-        if (players::sP2Moon &&
-            players::AcceptedSlot(players::sLastAcceptedMoon, generation, true) == 1) {
+        if (patch0052::IsTwoPlayer() && players::sMoonLedger.HasP2(generation) && IsPtr8((uintptr_t)state)) {
             void* scene = *reinterpret_cast<void**>((uintptr_t)state + 0x18);
-            const void* moon = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
-            if (moon == players::sP2Moon && generation == players::sQuery.generation) {
-                const players::QueryScope route(players::sQuery, players::FrameFor(moon, 1));
-                MoonState::Orig(state);
-                return;
+            if (IsPtr8((uintptr_t)scene)) {
+                const void* moon = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
+                const auto context = players::sMoonLedger.Find((uintptr_t)moon, generation);
+                if (generation == players::sQuery.generation && context.Slot(generation) == 1 &&
+                    IsPtr8((uintptr_t)moon)) {
+                    const auto frame = players::FrameFor(moon, context);
+                    if (frame.holder && context.Current(players::sQuery.generation)) {
+                        const players::EventScope event(players::sEvent, players::sQuery.generation,
+                            ocoop::context::Event(context, players::EventKind::Moon));
+                        const players::QueryScope route(players::sQuery, frame);
+                        static unsigned reports = 0;
+                        if (reports++ < 8) Logging.Log("[OCoop] INTERACTION moon animation P2 entry=0x%lx gen=%u",
+                            (unsigned long)Entry, generation);
+                        MoonState::Orig(state);
+                        return;
+                    }
+                }
             }
         }
         MoonState::Orig(state);
@@ -3460,7 +3493,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
             return accepted;
         const int idx = ocoop::context::Accepted(snapshot, players::sQuery.generation, accepted).Slot(players::sQuery.generation);
         players::sLastAcceptedMoon = snapshot;
-        players::sP2Moon = idx == 1 && get3d && !wasAlreadyGot ? shine : nullptr;
+        if (patch0052::IsTwoPlayer())
+            players::sMoonLedger.Remember((uintptr_t)shine, snapshot, players::sQuery.generation, accepted, get3d && !wasAlreadyGot);
         if (idx >= 0) {
 #if PATCH_0022_ENABLED
             if (wasAlreadyGot) {
@@ -4112,6 +4146,28 @@ namespace patch0009 {
         bool p2 = !p1 && IsP2(actor);
         if (!p1 && !p2)
             return;
+#if OCOOP_GAME == 130
+        if (patch0052::IsTwoPlayer() && (p1 ? sP1Terminal : sP2Terminal)) {
+            const unsigned generation = players::sQuery.generation;
+            const auto inDemo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+            void* partner = players::ActorAt(actor, p1 ? 1 : 0);
+            if (generation != players::sQuery.generation) return;
+            const bool selfDemo = inDemo(actor);
+            if (generation != players::sQuery.generation) return;
+            const bool partnerDemo = partner && inDemo(partner);
+            if (generation != players::sQuery.generation) return;
+            const bool transition = players::TransitionActive();
+            if (ocoop::interaction::RecoveryDeferred(true, true, selfDemo, partnerDemo, transition)) {
+                static unsigned reports = 0;
+                if (reports < 12 && (ocoop::config::Get().storyOwnershipTrace || ocoop::config::Get().debugMenuEnabled)) {
+                    ++reports;
+                    Logging.Log("[OCoop] INTERACTION recovery deferred slot=%d demo=%d/%d transition=%d gen=%u",
+                                p1 ? 0 : 1, selfDemo, partnerDemo, transition, generation);
+                }
+                return;
+            }
+        }
+#endif
 
         if (p1 && sP1Terminal && sP1DelayActive) {
             ++sP1DownFrames;
@@ -4466,16 +4522,28 @@ static bool Control(int slot, void* self, void* partner) {
     return Current() || result == Result::Exit;
 }
 } // namespace partywarp
-namespace players { static void ResetTransition() { partywarp::Reset(ocoop::transition::Result::SceneReset); } }
+namespace players {
+static void ResetTransition() { partywarp::Reset(ocoop::transition::Result::SceneReset); }
+static bool TransitionActive() { return partywarp::Current(); }
+}
 
 // The native carry controller calls calcPlayerHoldMtx with the sender
 // sensor retained by its accepted hold message. Its nested calcPlayerHoldPos
 // uses the same holder, including on the last pose before release.
 HOOK_DEFINE_TRAMPOLINE(CarryPose) {
     static void Callback(void* matrix, const void* sensor) {
+        if (!patch0052::IsTwoPlayer() || !IsPtr8((uintptr_t)sensor)) { const players::QueryScope native(players::sQuery, {}); Orig(matrix, sensor); return; }
+        const unsigned generation = players::sQuery.generation;
         const void* host = OcoopFn<const void* (*)(const void*)>(PatchOffsets::AlGetSensorHost)(sensor);
+        if (!IsPtr8((uintptr_t)host) || generation != players::sQuery.generation) { const players::QueryScope native(players::sQuery, {}); Orig(matrix, sensor); return; }
         const auto context = players::ActorContext(host, host);
-        const players::QueryScope scope(players::sQuery, players::FrameFor(host, context));
+        const auto frame = players::FrameFor(host, context);
+        if (!frame.holder || !context.Current(players::sQuery.generation)) { const players::QueryScope native(players::sQuery, {}); Orig(matrix, sensor); return; }
+        const players::EventScope event(players::sEvent, players::sQuery.generation,
+            ocoop::context::Event(context, players::EventKind::Carry));
+        const players::QueryScope scope(players::sQuery, frame);
+        static unsigned reports = 0;
+        if (reports++ < 12) Logging.Log("[OCoop] INTERACTION carry pose P2 gen=%u", generation);
         Orig(matrix, sensor);
     }
 };
@@ -4669,9 +4737,9 @@ struct Anchor {
 };
 static Anchor sAnchors[ocoop::p0lab::kAnchorCount] = {};
 static const char* kNames[ocoop::p0lab::kMenuCount] = {
-    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK", "TRANSITION CHECK"
+    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK", "TRANSITION CHECK", "INTERACTION CHECK"
 };
-static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0, 0};
+static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0, 0, 0};
 static const char* sMessage = "UP NEXT, A ARM";
 static char16_t sNameText[48] = {};
 static char16_t sMsgText[48] = {};
@@ -4800,6 +4868,17 @@ static void SetupHealthP2() {
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
 }
 static void Execute(void* p1, void* p2) {
+    if (sMenu.selected == ocoop::p0lab::kInteractionCheck) {
+        const unsigned generation = players::sQuery.generation;
+        const auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
+        const bool firstDemo = demo(p1);
+        const bool secondDemo = generation == players::sQuery.generation && demo(p2);
+        const bool ok = ocoop::interaction::CheckPolicy() && generation == players::sQuery.generation;
+        sMessage = ok ? "INTERACTION PASS" : "INTERACTION FAIL";
+        Logging.Log("[OCoop] P0-LAB INTERACTION policy=%d demo=%d/%d terminal=%d/%d gen=%u",
+                    ok, firstDemo, secondDemo, patch0009::sP1Terminal, patch0009::sP2Terminal, generation);
+        return;
+    }
     if (sMenu.selected == ocoop::p0lab::kTransitionCheck) {
         const bool ok = ocoop::transition::CheckPolicy();
 #if OCOOP_GAME == 130
@@ -7245,10 +7324,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0039RejectOccupiedKillerCapture) {
  * fields: +0x208 PlayerHackKeeper* (same chain PATCH-0006 uses); keeper
  * +0x70 hack sensor (mid-hack test), +0x5a mIsHackDemoStarted (bool, decomp
  * PlayerHackKeeper.h). sShielded is OUR bookkeeping keyed by holder index
- * (values only, no cached pointers) and is re-assigned on every
- * startDemoPuppetable call, so a stale flag self-heals at the next demo. */
+ * (generation + opaque capture sensor identity, never dereferenced).
+ * Duplicate starts preserve a shield only for the same live capture. */
 namespace patch0012 {
-static players::GenerationValue<bool> sShielded[4]{};
+static ocoop::interaction::DemoShield sShielded[4]{};
 
 static int HolderIdxOf(uintptr_t player) {
     return players::SlotOf((const void*)player, (const void*)player, 4);
@@ -7269,10 +7348,13 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
                                 players::sQuery.generation);
             }
             if (idx >= 0) {
-                bool shield = false;
+                const unsigned generation = players::sQuery.generation;
                 const auto capture = players::CaptureOf(self);
                 const uintptr_t keeper = capture.keeper;
-                if (keeper && capture.sensor != 0 &&
+                auto& record = patch0012::sShielded[idx];
+                bool shield = keeper && record.Owns(generation, capture.sensor) &&
+                    *(unsigned char*)(keeper + 0x5a) != 0;
+                if (!shield && keeper && capture.sensor != 0 &&
                     *(unsigned char*)(keeper + 0x5a) == 0) {
                     /* Mid-hack bystander candidate: shield only if some OTHER
                      * player's keeper is in its hack-start demo right now. */
@@ -7284,7 +7366,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
                         if (IsPtr8(otherKeeper) && *(unsigned char*)(otherKeeper + 0x5a) != 0)
                             shield = true;
                     }
-                    if (shield) {
+                    if (shield && generation == players::sQuery.generation) {
                         *(unsigned char*)(keeper + 0x5a) = 1;
                         static unsigned n = 0;
                         if (n < 40) {
@@ -7293,7 +7375,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldStart) {
                         }
                     }
                 }
-                patch0012::sShielded[idx] = {shield, players::sQuery.generation};
+                if (generation == players::sQuery.generation) {
+                    if (shield) record.Begin(generation, capture.sensor);
+                    else record.Clear();
+                }
             }
         }
         Orig(self);
@@ -7315,11 +7400,10 @@ HOOK_DEFINE_TRAMPOLINE(Patch0012DemoShieldEnd) {
         if (!IsPtr8(player))
             return;
         int idx = patch0012::HolderIdxOf(player);
-        if (generation != players::sQuery.generation ||
-            idx < 0 || !patch0012::sShielded[idx].Get(generation))
-            return;
-        patch0012::sShielded[idx] = {false, generation};
-        const uintptr_t keeper = players::CaptureOf(self).keeper;
+        if (generation != players::sQuery.generation || idx < 0) return;
+        const auto capture = players::CaptureOf(self);
+        if (!patch0012::sShielded[idx].Release(generation, capture.sensor)) return;
+        const uintptr_t keeper = capture.keeper;
         if (IsPtr8(keeper))
             *(unsigned char*)(keeper + 0x5a) = 0;
         static unsigned n = 0;
@@ -7589,9 +7673,14 @@ HOOK_DEFINE_TRAMPOLINE(WardrobeTraceDecide) {
             return crazycap::luigiOwned && crazycap::wardrobeSdMounted &&
                 crazycap::PressedA(players::ControllerPort(1));
         }
-        if (crazycap::talkGeneration == players::sQuery.generation && crazycap::talkPort >= 0 &&
-            (caller == 0x1e8e54 || caller == 0x1e8d70 || caller == 0x1cb26c) &&
-            crazycap::Connected(crazycap::talkPort)) return crazycap::PressedA(crazycap::talkPort);
+        if (crazycap::talkOwner.Slot(players::sQuery.generation) >= 0 &&
+            (caller == 0x1e8e54 || caller == 0x1e8d70 || caller == 0x1cb26c)) {
+            const auto ports = players::ControllerPorts();
+            const auto route = ocoop::interaction::RouteTalk(crazycap::talkOwner, crazycap::talkOwnerPort,
+                ports, players::sQuery.generation, crazycap::Connected(crazycap::talkOwnerPort));
+            if (route != ocoop::interaction::TalkRoute::Native)
+                return route == ocoop::interaction::TalkRoute::Owner && crazycap::PressedA(crazycap::talkOwnerPort);
+        }
 #endif
         accepted = Orig(sceneObjHolder);
         if (accepted) wardrobe_trace::Input("decide", lr);

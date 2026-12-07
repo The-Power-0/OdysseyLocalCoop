@@ -1,6 +1,6 @@
-# Alpha 16 Test 1 — Interaction & Cinematic Engine
+# Alpha 16 — Interaction & Cinematic Engine
 
-Base: Alpha 15 candidate 581ba37 (itself based on Alpha 14). Target: SMO 1.4.1 original Switch executable on Ryujinx. This is a stacked test branch, not a published release. No new executable offsets or hooks, no save format changes, no proprietary assets added.
+Base: Alpha 15 source 581ba37 (itself based on Alpha 14). Target: SMO 1.4.1 original Switch executable on Ryujinx. This is an experimental prerelease; runtime validation is pending. No new executable offsets or hooks, no save format changes, no proprietary assets added.
 
 ## Changes and scope
 

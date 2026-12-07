@@ -1,10 +1,10 @@
 # Changelog
 
-## v0.1.0-alpha.16-test.1
+## v0.1.0-alpha.16
 
-- Add scene-scoped accepted Moon ownership, hardened carry routing, idempotent capture shielding, native-demo recovery deferral, guarded talk ownership and a read-only Interaction Check. Native build and runtime validation pending.
+- Add scene-scoped accepted Moon ownership, hardened carry routing, idempotent capture shielding, native-demo recovery deferral, guarded talk ownership and a read-only Interaction Check. Gameplay validation pending.
 
-## v0.1.0-alpha.15-test.1
+## v0.1.0-alpha.15
 
 - Introduce generation-scoped transition coordination, native stage request observation, bounded watchdog, camera/recovery guards and a read-only Development Lab transition check. Gameplay validation pending.
 

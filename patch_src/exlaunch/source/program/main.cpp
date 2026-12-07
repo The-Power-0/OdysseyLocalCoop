@@ -6143,9 +6143,6 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         coinrace::TickDemoRestore(self);
 #endif
 
-        auto getPlayerActor = [](const void* anchor, int slot) {
-            return players::ActorAt(anchor, slot);
-        };
         auto getTrans = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans);
         auto isDeadStatus = OcoopFn<bool (*)(const void*)>(PatchOffsets::PlayerFunctionIsPlayerDeadStatus);
         auto isNerve = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::AlIsNerve);
@@ -6163,7 +6160,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             static bool sRestoreChecked = false;
             uintptr_t slotHack[4] = {0, 0, 0, 0};
             for (int hi = 0; hi < 4; hi++) {
-                void* hp = getPlayerActor((const void*)player, hi);
+                void* hp = players::ActorAt((const void*)player, hi);
                 if (!IsPtr8((uintptr_t)hp))
                     continue;
                 slotHack[hi] = players::CaptureOf(hp).sensor;

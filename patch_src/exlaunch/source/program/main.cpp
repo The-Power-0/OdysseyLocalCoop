@@ -8,6 +8,7 @@
 #include "program/player_health.hpp"
 #include "program/player_ownership.hpp"
 #include "program/player_context.hpp"
+#include "program/warp_window.hpp"
 #include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
 #include "program/wardrobe_journal.hpp"
@@ -3380,55 +3381,31 @@ HOOK_DEFINE_INLINE(Patch0019ScopedAddCoin) {
 #if OCOOP_GAME == 130
 // The two GetShine scene states use this slot-zero getter for the actor
 // performing the animation, and for its pose, camera target and cleanup.
-struct MoonDemoPlayer {
-    static void* Callback(void* scene) {
-        const auto caller = wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0));
-        const unsigned generation = players::sQuery.generation;
-        void* native = OcoopFn<void* (*)(void*)>(PatchOffsets::RsGetPlayerActorFromScene)(scene);
-        if (generation != players::sQuery.generation || !native || !players::sP2Moon ||
-            players::AcceptedSlot(players::sLastAcceptedMoon, generation, true) != 1) return native;
-        const bool regular = caller >= 0x488488 && caller <= 0x48914c;
-        const bool mainMoon = caller >= 0x4897e8 && caller <= 0x48a744;
-        if (!regular && !mainMoon) return native;
-        const void* shine = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
-        if (shine != players::sP2Moon || generation != players::sQuery.generation) return native;
-        void* collector = players::ActorAt(shine, 1);
-        if (collector && caller == (regular ? 0x488754u : 0x489984u))
-            Logging.Log("[OCoop] Moon celebration collector=P2 main=%d", mainMoon);
-        return collector && generation == players::sQuery.generation ? collector : native;
-    }
-    static void Install() {
-        // Both state functions must match the known 1.4.1 callsites before
-        // modifying either. Never leave only half a cinematic redirected.
-        constexpr uintptr_t sites[] = {
-            0x488484, 0x4886ac, 0x488750, 0x488764, 0x4887cc, 0x4887dc,
-            0x488b90, 0x488bf0, 0x488bfc, 0x488c08, 0x488d64, 0x488e30,
-            0x488eb4, 0x488ec0, 0x489070, 0x4890c0, 0x489148,
-            0x4897e4, 0x489904, 0x489980, 0x489990, 0x489bf8, 0x489c50,
-            0x489c5c, 0x489c68, 0x489e68, 0x489f84, 0x489f90, 0x48a0a0,
-            0x48a0ac, 0x48a0b8, 0x48a0dc, 0x48a0ec, 0x48a180, 0x48a29c,
-            0x48a2bc, 0x48a398, 0x48a4ac, 0x48a540, 0x48a5a8, 0x48a5b4,
-            0x48a5c0, 0x48a5cc, 0x48a6e4, 0x48a740
-        };
-        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
-        const intptr_t target = reinterpret_cast<intptr_t>(&Callback);
-        for (const uintptr_t pc : sites) {
-            const auto instruction = *reinterpret_cast<const uint32_t*>(base + pc);
-            const intptr_t delta = target - intptr_t(base + pc);
-            if (!ocoop::wardrobe::IsDirectCall(instruction) ||
-                !ocoop::wardrobe::BranchTargets(instruction, pc, PatchOffsets::RsGetPlayerActorFromScene) ||
-                delta < -(1 << 27) || delta >= (1 << 27) || (delta & 3)) {
-                Logging.Log("[OCoop] Moon celebration signature mismatch; native retained");
+// Each state receives its state object, with the StageScene at +0x18.
+// Keep the holder scoped through nested animation, model, pose and camera
+// helpers. Several helpers discard the incoming actor and request index zero.
+template<ptrdiff_t Entry>
+struct MoonState : exl::hook::impl::TrampolineHook<MoonState<Entry>> {
+    static void Callback(void* state) {
+        const auto generation = players::sQuery.generation;
+        if (players::sP2Moon &&
+            players::AcceptedSlot(players::sLastAcceptedMoon, generation, true) == 1) {
+            void* scene = *reinterpret_cast<void**>((uintptr_t)state + 0x18);
+            const void* moon = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
+            if (moon == players::sP2Moon && generation == players::sQuery.generation) {
+                const players::QueryScope route(players::sQuery, players::FrameFor(moon, 1));
+                MoonState::Orig(state);
                 return;
             }
         }
-        for (const uintptr_t pc : sites) {
-            exl::patch::CodePatcher patch(pc);
-            patch.BranchLinkInstRel(target - intptr_t(base + pc));
-        }
-        Logging.Log("[OCoop] Moon celebration owner candidate installed");
+        MoonState::Orig(state);
     }
 };
+template<ptrdiff_t... Entries>
+static void InstallMoonStates() {
+    (MoonState<Entries>::InstallAtOffset(Entries), ...);
+}
+
 #endif
 
 HOOK_DEFINE_TRAMPOLINE(Patch0020ShineCollector) {
@@ -4300,6 +4277,99 @@ static const char* StatusName(Availability state) {
 } // namespace players
 
 #if OCOOP_GAME == 130
+namespace partywarp {
+// Native BindInit commits one rider. Give the partner time to join before
+// advancing either the entrance nerve or its single-rider puppet controller.
+struct Transit {
+    void* entrance{};
+    void* controller{};
+    unsigned generation{};
+    int rider{};
+    ocoop::warp::JoinWindow window{};
+    unsigned age{};
+    bool sawBind{};
+};
+static Transit trip{};
+static bool Current() {
+    return trip.entrance && trip.generation == players::sQuery.generation;
+}
+static bool Join(void* entrance, int slot) {
+    if (!Current() || entrance != trip.entrance || slot != 1 - trip.rider) return false;
+    trip.window.Join();
+    return true;
+}
+static void Start(void* entrance, int slot, bool pipe) {
+    if (slot < 0 || slot > 1 || Current() || !patch0052::IsTwoPlayer()) return;
+    if (pipe) {
+        // Preserve the independent 2D valve path. Only join 3D endpoints.
+        const auto src = *reinterpret_cast<const uintptr_t*>((uintptr_t)entrance + 0x118);
+        const auto dst = *reinterpret_cast<const uintptr_t*>((uintptr_t)entrance + 0x110);
+        if (!IsPtr8(src) || !IsPtr8(dst)) return;
+        const auto info = *reinterpret_cast<const uintptr_t*>(dst + 0x118);
+        if (!IsPtr8(info) || *reinterpret_cast<const int*>(src + 12) != 0 ||
+            *reinterpret_cast<const int*>(info + 12) != 0) return;
+    }
+    void* controller = *reinterpret_cast<void**>((uintptr_t)entrance + (pipe ? 0x120 : 0x108));
+    if (!IsPtr8((uintptr_t)controller) ||
+        players::Status(entrance, 1-slot) != players::Availability::Active) return;
+    trip = {entrance, controller, players::sQuery.generation, slot, {}, 0, false};
+    Logging.Log("[OCoop] party warp start rider=%d pipe=%d", slot, pipe);
+}
+static bool Place(void* rider, void* follower) {
+    if (!rider || !follower || players::CaptureOf(follower).sensor) return false;
+    const auto* pos = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans)(rider);
+    if (!pos) return false;
+    OcoopFn<void (*)(void*, const float*)>(PatchOffsets::AlSetTrans)(follower, pos);
+    return true;
+}
+HOOK_DEFINE_TRAMPOLINE(UpdateNerve) {
+    static void Callback(void* keeper) {
+        if (Current() && trip.window.remaining) {
+            void* host = *static_cast<void**>(keeper);
+            if (host == trip.controller) return;
+            if (host == trip.entrance) {
+                if (!trip.window.TickEntrance()) return;
+                void* follower = players::ActorAt(host, 1-trip.rider);
+                if (players::ActorStatus(follower, 1-trip.rider) == players::Availability::Active)
+                    Place(players::ActorAt(host, trip.rider), follower);
+            }
+        }
+        Orig(keeper);
+    }
+};
+static bool Control(int slot, void* self, void* partner) {
+    if (!Current()) return false;
+    // The free player's control continues while the rider is puppeted.
+    if (slot == trip.rider) return true;
+    const int rider = trip.rider;
+    if (++trip.age > 600 || players::ActorStatus(self, slot) != players::Availability::Active ||
+        players::ActorStatus(partner, rider) != players::Availability::Active) {
+        trip = {};
+        return false;
+    }
+    const auto keeper = *reinterpret_cast<const uintptr_t*>((uintptr_t)partner + 0x1f0);
+    const bool bound = IsPtr8(keeper) && *reinterpret_cast<const void* const*>(keeper + 8);
+    if (bound) trip.sawBind = true;
+    if (trip.sawBind && !bound) {
+        if (Place(partner, self)) Logging.Log("[OCoop] party warp exit rider=%d", rider);
+        trip = {};
+    }
+    return true;
+}
+} // namespace partywarp
+
+// The native carry controller calls calcPlayerHoldMtx with the sender
+// sensor retained by its accepted hold message. Its nested calcPlayerHoldPos
+// uses the same holder, including on the last pose before release.
+HOOK_DEFINE_TRAMPOLINE(CarryPose) {
+    static void Callback(void* matrix, const void* sensor) {
+        const void* host = OcoopFn<const void* (*)(const void*)>(PatchOffsets::AlGetSensorHost)(sensor);
+        const auto context = players::ActorContext(host, host);
+        const players::QueryScope scope(players::sQuery, players::FrameFor(host, context));
+        Orig(matrix, sensor);
+    }
+};
+
 // Native shared sunglasses visibility predicate. Its two slot-zero actor
 // lookups tail-call the existing scoped PlayerHolder trampoline. Only the
 // verified direct callers are patched; no new capture-state writes or hooks.
@@ -4658,7 +4728,7 @@ static void Execute(void* p1, void* p2) {
             reverse.Slot(generation) == 0 && p1 != p2 && partnerOk && portOk && aliasOk &&
             p1Status == players::Availability::Active &&
             p2Status == players::Availability::Active &&
-            ocoop::context::CheckPolicy();
+            ocoop::context::CheckPolicy() && ocoop::warp::CheckJoinWindow();
         Logging.Log("[OCoop] P0-LAB RESOLVER partners=%d ports=%d aliases=%d captures=%d/%d gen=%u",
                     partnerOk, portOk, aliasOk, one.sensor != 0, two.sensor != 0, generation);
         sMessage = ok ? "CONTEXT PASS" : "CONTEXT FAIL";
@@ -4824,6 +4894,8 @@ namespace separationbubble {
         ocoop::recovery::SeparationGrace outsideGrace;
         unsigned cooldown;
         bool destinationBlocked;
+        bool bumpersHeld;
+        bool manualAfterUncapture;
         float previousPosition[3];
         bool hasPreviousPosition;
         float speed;
@@ -5600,6 +5672,8 @@ struct ExperimentalDoor : exl::hook::impl::TrampolineHook<ExperimentalDoor<Addre
         const auto owner = context.owner;
         const auto snapshot = ocoop::context::Event(context, players::EventKind::Door);
         const players::EventScope event(players::sEvent, players::sQuery.generation, snapshot);
+        if (bindStart(msg) && partywarp::Join(door, context.Slot(players::sQuery.generation)))
+            return false;
         bool accepted;
         if (context.Current(players::sQuery.generation) && players::RouteDoor(config.experimentalDoorOwnership, bind, owner)) {
             const players::QueryScope route(players::sQuery, players::FrameFor(door, context));
@@ -5608,6 +5682,8 @@ struct ExperimentalDoor : exl::hook::impl::TrampolineHook<ExperimentalDoor<Addre
             const players::QueryScope native(players::sQuery, {});
             accepted = ExperimentalDoor::Orig(door, msg, sender, receiver);
         }
+        if (accepted && bindInit(msg) && context.Current(players::sQuery.generation))
+            partywarp::Start(door, context.Slot(players::sQuery.generation), false);
         players::TraceEvent(snapshot, accepted);
         return accepted;
     }
@@ -5633,6 +5709,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0017DokanReceiveMsg) {
         const int idx = context.Slot(players::sQuery.generation);
         const auto snapshot = ocoop::context::Event(context, players::EventKind::Pipe);
         const players::EventScope event(players::sEvent, players::sQuery.generation, snapshot);
+#if OCOOP_GAME == 130
+        if (partywarp::Current() && IsPtr8((uintptr_t)msg) &&
+            OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindStart)(msg) &&
+            partywarp::Join(self, idx)) return 0;
+#endif
         unsigned long ret;
         {
             const players::QueryScope scope(players::sQuery, players::FrameFor(self, context));
@@ -5642,6 +5723,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0017DokanReceiveMsg) {
             players::TraceEvent(snapshot, (ret & 1) != 0);
             return ret;
         }
+#if OCOOP_GAME == 130
+        if ((ret & 1) && IsPtr8((uintptr_t)msg) &&
+            OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindInit)(msg))
+            partywarp::Start(self, idx, true);
+#endif
         if (idx <= 0 && IsPtr8((uintptr_t)msg) &&
             ocoop::config::Get().debugMenuEnabled) {
             auto bindStart = OcoopFn<bool (*)(const void*)>(PatchOffsets::AlIsMsgBindStart);
@@ -6212,6 +6298,16 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
 #endif
 
         const auto& settings = ocoop::config::Get();
+        bool manual = false;
+#if OCOOP_GAME == 130
+        const auto ports = players::ControllerPorts();
+        const int port = selfIdx == 0 ? ports.first : ports.second;
+        const bool held = selfIdx < 2 && ports.Distinct(players::sQuery.generation) &&
+            OcoopFn<bool (*)(int)>(PatchOffsets::AlIsPadConnected)(port) &&
+            OcoopFn<bool (*)(int)>(0x5d0fd0)(port) && OcoopFn<bool (*)(int)>(0x5d1080)(port);
+        manual = held && !state.bumpersHeld;
+        state.bumpersHeld = held;
+#endif
         const unsigned holdFrames = ocoop::config::BubbleHoldFrames();
         const unsigned cooldownFrames = ocoop::config::BubbleCooldownFrames();
         if (state.cooldown > 0)
@@ -6234,7 +6330,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         // An ElectricWire is a single capture and can intentionally move its
         // rider out of range. Don't cancel it or bubble either player for
         // separation while the wire is in control.
-        const bool wireTravel = pylon::CapturedWire(self) || pylon::CapturedWire(partner);
+        const bool transit = partywarp::Control(selfIdx, self, partner);
+        const bool wireTravel = transit || pylon::CapturedWire(self) || pylon::CapturedWire(partner);
 #else
         constexpr bool wireTravel = false;
 #endif
@@ -6243,6 +6340,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             isNerve((const void*)player, nrvAbyss) || isNerve(partner, nrvAbyss)) {
             state.grace.frames = 0;
             state.outsideGrace.frames = 0;
+            state.manualAfterUncapture = false;
             state.hasPreviousPosition = false;
             state.speed = 0.0f;
 #if PATCH_0045_ENABLED
@@ -6322,7 +6420,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         constexpr unsigned outsideGraceFrames = 27; // 450 ms at Odyssey's 60 Hz.
         const bool distanceElapsed = state.grace.Tick(ready && distanceEligible, holdFrames);
         const bool outsideElapsed = state.outsideGrace.Tick(ready && selfOutside, outsideGraceFrames);
-        const bool eligible = ready && (distanceEligible || selfOutside);
+        manual = manual || (state.manualAfterUncapture && !selfHack);
+        state.manualAfterUncapture = false;
+        const bool eligible = manual || (ready && (distanceEligible || selfOutside));
         if (!eligible) {
 #if PATCH_0045_ENABLED
             distancebubblecamera::CancelCapturePending(selfIdx);
@@ -6361,7 +6461,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
                         selfIdx, partner, state.grace.frames, holdFrames);
         }
 #endif
-        if (!distanceElapsed && !outsideElapsed)
+        if (!manual && !distanceElapsed && !outsideElapsed)
             return;
         state.grace.frames = 0;
         state.outsideGrace.frames = 0;
@@ -6376,6 +6476,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             bool ok = IsPtr8(hackKeeper) ? cancelHackArea((void*)hackKeeper) : false;
             Logging.Log("[OCoop] PATCH-0006 v3 unhack-for-bubble idx=%d dist=%.0f ok=%d",
                         selfIdx, __builtin_sqrtf(dist2), ok ? 1 : 0);
+            state.manualAfterUncapture = manual && ok;
             state.cooldown = ok ? 120 : cooldownFrames;
             return;
         }
@@ -6413,7 +6514,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         auto forceRecovery = OcoopFn<void (*)(void*, void*, void*, void*, void*, void*)>(
             PatchOffsets::PlayerForceRecoveryHelper);
         Logging.Log("[OCoop] PATCH-0006 FIRE idx=%d reason=%s dist=%.0f emaSelf=%.1f emaPartner=%.1f player=%p partner=%p",
-                    selfIdx, outsideElapsed ? "outside-frame" : "distance",
+                    selfIdx, manual ? "manual" : outsideElapsed ? "outside-frame" : "distance",
                     __builtin_sqrtf(dist2), state.speed, partnerState.speed,
                     (void*)player, partner);
 #if PATCH_0045_ENABLED
@@ -8103,6 +8204,8 @@ extern "C" void exl_main(void* x0, void* x1) {
     Patch0017TryGetPlayerRedirect::InstallAtOffset(
         PatchOffsets::PlayerHolderTryGetPlayer);
 #if OCOOP_GAME == 130
+    partywarp::UpdateNerve::InstallAtOffset(0x6c7650);
+    CarryPose::InstallAtOffset(0x516ad0);
     airbubble::Install();
     SharedSunglasses::Install();
     Patch0053PylonExit::InstallAtOffset(PatchOffsets::ElectricWireExeLightningEndToMove);
@@ -8138,7 +8241,9 @@ extern "C" void exl_main(void* x0, void* x1) {
                 ocoop::config::Get().moonRaceTarget);
 #if PATCH_0020_ENABLED
 #if OCOOP_GAME == 130
-    MoonDemoPlayer::Install();
+    InstallMoonStates<0x488430, 0x488bd0, 0x488e10, 0x488f90, 0x489050,
+                      0x4896a0, 0x489ea0, 0x489f20, 0x48a000, 0x48a080,
+                      0x48a420, 0x48a580, 0x48a6c0>();
 #endif
     Patch0020ShineCollector::InstallAtOffset(PatchOffsets::ShineReceiveMsg);
     Logging.Log("[OCoop] PATCH-0020 installed (per-player ShineGet crediting; native moon progression untouched)");

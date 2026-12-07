@@ -51,3 +51,16 @@ Report PASS/FAIL/UNTESTED and attach the Ryujinx log for failures. Avoid uploadi
 - If white-screen/softlock happens, wait briefly and capture full log from before action through stall; use disposable save backup. These issues are not yet verified fixes. Native reload is diagnostic only.
 
 The completion build is not a stable release until runtime gates pass. The resolver is an ownership layer, not a replacement of the game's native state machine.
+
+### Interaction regression pass for 1.4.1
+
+| Scenario | Expected observation |
+| --- | --- |
+| Long 3D pipe, then reverse controller roles | Leave the partner behind. The entrance waits about 0.75 seconds, gathers the partner, and both exit together. Confirm the camera follows and both players can move. Repeat with the partner trying to enter during the wait. |
+| Lake swimsuit door | With the native outfit requirement met, enter first as P2, then as P1. Check both sides and return through the same door. Also try the locked door before satisfying the requirement. |
+| Moon | Collect a new regular Moon and a Multi Moon as P2. Record which model celebrates and which model the camera frames. Repeat as P1 and collect a repeat Moon to check rewards. |
+| Wooded seed | Keep P1 still and carry, turn, then throw as P2. The seed should follow P2 and leave from P2's hands. Swap roles. |
+| Manual bubble | On separate controllers press L and R together on P1, then on P2. Check one bubble per press and no HP cost. Repeat near one another and with an unsafe landing spot. |
+| Compatibility | Check a 2D valve independently as each player, a stage-changing door, solo entry and a scene reload. |
+
+Capture duplication with ZL + ZR remains open. For the Wooded Uproot, both controllers need independently registered actors with independent movement, release and respawn.

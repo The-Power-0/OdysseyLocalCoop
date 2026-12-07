@@ -1,5 +1,6 @@
 #include "program/player_context.hpp"
 #include "program/air_bubble_ownership.hpp"
+#include "program/warp_window.hpp"
 #include <cassert>
 
 using namespace ocoop::context;
@@ -7,6 +8,7 @@ using namespace ocoop::ownership;
 
 int main() {
     static_assert(CheckPolicy());
+    static_assert(ocoop::warp::CheckJoinWindow());
     unsigned generation = 4;
     int p1 = 0, p2 = 0, cap = 0, capture = 0, item = 0;
     ActorIdentity ids[2] = {{&p1, nullptr, nullptr}, {&p2, &cap, &capture}};

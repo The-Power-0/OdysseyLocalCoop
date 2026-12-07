@@ -18,6 +18,7 @@ Settings sSettings = {
     "MarioColorLuigi", "MarioColorLuigi",
     10.0f,
     3000.0f, 1.1f, 5.0f, true,
+    false, false, // opt-in experimental Motion Assist
     false, // developer P0 Test Lab off by default
     false, false, false, false, // door, story, wardrobe trace and input experiment
     true, 10, -560.0f, 260.0f, -64.0f,
@@ -30,8 +31,9 @@ Settings Defaults() {
         "MarioColorLuigi", "MarioColorLuigi",
         10.0f,
         3000.0f, 1.1f, 5.0f, true,
-    false, // developer P0 Test Lab off by default
-    false, false, false, false, // door, story, wardrobe trace and input experiment
+    false, false, // opt-in experimental Motion Assist
+        false, // developer P0 Test Lab off by default
+        false, false, false, false, // door, story, wardrobe trace and input experiment
         true, 10, -560.0f, 260.0f, -64.0f,
         true, 3, 0.0f, 0.0f,
     };
@@ -168,6 +170,10 @@ void ParseConfigText(const char* text, size_t length, Settings* settings) {
             settings->bubbleCooldownSeconds = value;
         } else if (KeyEquals(cur, keyEnd, "bubble.water_counts_as_ground")) {
             settings->bubbleWaterCountsAsGround = value != 0.0f;
+        } else if (KeyEquals(cur, keyEnd, "motion.assist.p1")) {
+            settings->motionAssistP1 = value != 0.0f;
+        } else if (KeyEquals(cur, keyEnd, "motion.assist.p2")) {
+            settings->motionAssistP2 = value != 0.0f;
         } else if (KeyEquals(cur, keyEnd, "debug.menu.enabled")) {
             settings->debugMenuEnabled = value != 0.0f;
         } else if (KeyEquals(cur, keyEnd, "experimental.door_ownership")) {

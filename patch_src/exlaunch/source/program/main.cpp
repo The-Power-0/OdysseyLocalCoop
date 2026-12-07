@@ -46,6 +46,7 @@
 #if OCOOP_GAME == 130
 #include "program/offsets_v130.hpp"
 #define OCOOP_GAME_VERSION_STRING "v1.4.1 (original Switch executable)"
+#include "program/motion_runtime.hpp"
 #else
 #define OCOOP_GAME_VERSION_STRING "v1.0.0"
 /* NSO .text offsets for Odyssey 1.0.0, from OdysseyDecomp data/file_list.yml.
@@ -1010,6 +1011,9 @@ static EventFrame sEvent;
 static EventFrame sLastAcceptedMoon;
 static const void* sP2Moon = nullptr; // compared only; never dereferenced
 static void SceneBoundary(const char* reason) {
+#if OCOOP_GAME == 130
+    motionassist::Suspend();
+#endif
     if (ocoop::config::Get().storyOwnershipTrace || ocoop::config::Get().debugMenuEnabled)
         Logging.Log("[OCoop] CONTEXT boundary reason=%s generation=%u->%u event=%u owner=%d",
                     reason, sQuery.generation, sQuery.generation+1,
@@ -3503,6 +3507,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0014P2HudLayoutCtor) {
     static void Callback(void* self, const char* name, const void* layoutInitInfo,
                          const void* playerHolder, const void* subCameraRenderer) {
         Orig(self, name, layoutInitInfo, playerHolder, subCameraRenderer);
+#if OCOOP_GAME == 130
+        motionassist::Resume();
+#endif
 #if OCOOP_DEV_DIAGNOSTICS
 #include "program/diagnostics_private/fragment_144.inc"
 #endif
@@ -3534,6 +3541,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0014P2HudLayoutEnd) {
 #endif
         p2hud::End(self);
         p0debug::End(self);
+#if OCOOP_GAME == 130
+        motionassist::Suspend();
+#endif
         Orig(self);
     }
 };
@@ -3544,6 +3554,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0014P2HudLayoutStart) {
     static void Callback(void* self) {
         Orig(self);
         p2hud::OnLayoutStart(self);
+#if OCOOP_GAME == 130
+        motionassist::Resume();
+#endif
         p0debug::OnLayoutStart(self);
 #if PATCH_0019_ENABLED
         coinrace::OnLayoutStart(self);
@@ -3559,6 +3572,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0014P2HudLayoutStart) {
 HOOK_DEFINE_INLINE(Patch0024ChangeWorldDetach) {
     static void Callback(exl::hook::InlineCtx*) {
         p0debug::DetachForSceneReset();
+#if OCOOP_GAME == 130
+        motionassist::Suspend();
+#endif
         bool hadP2Hud = false;
         bool hadCompetitionHud = false;
 #if PATCH_0014_ENABLED
@@ -6343,6 +6359,24 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         const int partnerIdx = roster.PartnerSlot(self, players::sQuery.generation);
         void* partner = roster.At(partnerIdx, players::sQuery.generation);
 
+#if OCOOP_GAME == 130
+        // FullKey emulated controllers must use the standard player 1/2 Npad
+        // ordering. Fail closed on composite, reordered or ambiguous ports.
+        if (selfIdx >= 0 && selfIdx < 2) {
+            const auto motionPorts = players::ControllerPorts();
+            const bool solo = !patch0052::IsTwoPlayer() && selfIdx == 0;
+            const bool portsOk = motionPorts.first == 0 &&
+                (solo || (motionPorts.second == 1 && motionPorts.Distinct(players::sQuery.generation)));
+            const bool active = portsOk && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
+                crazycap::shopPort.load(std::memory_order_relaxed) < 0 &&
+                !crazycap::p2Closet &&
+                players::ActorStatus(self, selfIdx) == players::Availability::Active &&
+                !OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor)(self) &&
+                !isDeadStatus(self) && !isNerve(self, nrvAbyss) &&
+                wardrobe_trace::InputDisabled(self) == 0;
+            motionassist::Tick(selfIdx, active);
+        }
+#endif
         if (selfIdx < 0 || selfIdx >= 4 || partnerIdx < 0 || partnerIdx >= 4 ||
             !IsPtr8((uintptr_t)partner))
             return;
@@ -8208,6 +8242,7 @@ extern "C" void exl_main(void* x0, void* x1) {
     ocoop::diagnostics::Initialize();
     Logging.Log("[OCoop] init (OCoopMod, target 0100000000010000 " OCOOP_GAME_VERSION_STRING ")");
 #if OCOOP_GAME == 130
+    motionassist::Install();
     CrazyCapMainPort::InstallAtOffset(PatchOffsets::AlGetMainControllerPort);
     CrazyCapOrderedPort::InstallAtOffset(PatchOffsets::AlGetPlayerControllerPort);
     WardrobeLayoutAppear::InstallAtOffset(PatchOffsets::LayoutActorAppear);

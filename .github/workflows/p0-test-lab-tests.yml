@@ -17,3 +17,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/p0_test_lab_test.cpp -o /tmp/ocoop-p0-lab-test
           /tmp/ocoop-p0-lab-test
+      - name: Compile and test per-player Motion Assist policy
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/motion_assist_test.cpp -o /tmp/ocoop-motion-assist-test
+          /tmp/ocoop-motion-assist-test

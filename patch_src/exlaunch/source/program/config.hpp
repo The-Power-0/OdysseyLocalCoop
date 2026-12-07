@@ -19,6 +19,8 @@ struct Settings {
     float bubbleCooldownSeconds;
     bool bubbleWaterCountsAsGround;
 
+    bool motionAssistP1;
+    bool motionAssistP2;
     bool debugMenuEnabled;
     bool experimentalDoorOwnership;
     bool storyOwnershipTrace;

@@ -16,6 +16,7 @@ OdysseyTogether is a shared-screen local co-op mod for Super Mario Odyssey. Play
 - Separate player health, damage and recovery systems.
 - Shared underwater oxygen refills: one air bubble replenishes both active players. Shared Life-Up Hearts. (Alpha.12 candidates; gameplay retest pending.)
 - Native pause-menu switching between one and two players.
+- Experimental independent Motion Assist shortcuts for emulated Pro Controllers (Alpha 14; opt-in).
 - Optional coin/Moon competition and development diagnostics.
 
 Individual interactions and story sequences are still undergoing regression testing.
@@ -35,6 +36,10 @@ To upgrade, replace the previous mod folder rather than layering multiple versio
 ## Configuration
 
 Edit the installed `OdysseyTogether/romfs/OCoop/settings.ini` with Ryujinx closed. Settings control camera behavior, P2 appearance, recovery timing, optional competitions and developer tools. Two-player Crazy Cap is enabled by default. The development menu and detailed wardrobe tracing are off. Alpha.13 enables experimental door ownership by default in the bundled settings. See the [interaction regression checklist](docs/PLAYER_CONTEXT_COMPLETION.md) for current gameplay validation.
+
+### Motion Assist (experimental)
+
+Hold **L3 + R3** for two seconds on either controller during normal gameplay, then release both sticks. Enablement is independent for P1 and P2. Motion Assist starts off; you can also set `motion.assist.p1=1` or `motion.assist.p2=1` in the INI before first use. The stick-click toggle takes precedence when saved. See the [Motion Assist checks and controls](docs/MOTION_ASSIST.md).
 
 ### Transferring a save
 

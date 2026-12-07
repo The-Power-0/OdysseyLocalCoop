@@ -2,6 +2,13 @@
 
 Each entry describes changes introduced in that version. See [GitHub Releases](https://github.com/The-Power-0/OdysseyLocalCoop/releases) for packages and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for outstanding limitations.
 
+## v0.1.0-alpha.14 — Experimental Motion Assist
+
+- Added a build-checked, opt-in button-to-motion adapter for standard emulated Pro Controllers on Odyssey 1.4.1.
+- Independent P1/P2 stick-click toggles, persisted outside the game save when SD storage is available.
+- D-pad directional impulse presets and L3 repeated shake; keep native motion data and the Alpha 13 bumper/trigger shortcuts.
+- Added host regression tests for independent enablement, gesture scheduling, input filtering and inactive-state handling. Native gesture recognition and controller ownership require Ryujinx validation.
+
 ## v0.1.0-alpha.13 — Player Context & Co-op Interactions
 
 - Extended the centralized player context across recovery, camera, captures, pickups, shops, controllers and transitions.

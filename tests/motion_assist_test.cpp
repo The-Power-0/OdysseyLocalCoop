@@ -1,0 +1,62 @@
+#include "program/motion_assist.hpp"
+#include <cassert>
+#include <cstdio>
+using namespace ocoop::motion;
+int main() {
+    State p1, p2;
+    assert(p1.Update(0, 100, true, true).gesture == Gesture::None);
+    p2.Update(0, 100, true, true);
+    assert(p1.Update(Toggle, 200, true, true).forwarded == 0);
+    assert(!p1.Update(Toggle, 2199, true, true).changed);
+    assert(p1.Update(Toggle, 2200, true, true).changed);
+    assert(p1.enabled && !p2.enabled);
+    assert(!p1.Update(Toggle, 5000, true, true).changed);
+    assert(p1.Update(R3, 5001, true, true).forwarded == 0);
+    p1.Update(0, 5010, true, true);
+    assert(p1.Update(Up, 5020, true, true).gesture == Gesture::Upward);
+    assert(p1.Update(Up, 5021, true, true).forwarded == 0);
+    assert(p1.Update(Up, 5022, true, true).gesture == Gesture::None);
+    assert(p2.Update(Up, 5022, true, true).forwarded == Up);
+    assert(p2.Update(Down, 5023, true, true).gesture == Gesture::None);
+    p1.Update(0, 5030, true, true);
+    assert(p1.Update(Down, 5040, true, true).gesture == Gesture::Downward);
+    p1.Update(0, 5050, true, true);
+    assert(p1.Update(Left, 5060, true, true).gesture == Gesture::Spin);
+    p1.Update(0, 5070, true, true);
+    assert(p1.Update(Right, 5080, true, true).gesture == Gesture::Homing);
+    p1.Update(0, 5090, true, true);
+    assert(p1.Update(L3, 5100, true, true).gesture == Gesture::Shake);
+    assert(p1.Update(L3, 5279, true, true).gesture == Gesture::None);
+    assert(p1.Update(L3, 5280, true, true).gesture == Gesture::Shake);
+    assert(p1.Update(R3 | Down, 5300, true, true).forwarded == Down);
+    assert(p1.Update(R3 | Right, 5310, true, true).forwarded == Right);
+    assert(p1.Update(R3, 5320, true, true).forwarded == R3);
+    constexpr Bits bumpers = (1ull<<6)|(1ull<<7), triggers = (1ull<<8)|(1ull<<9);
+    assert(p1.Update(bumpers | triggers, 5330, true, true).forwarded == (bumpers | triggers));
+    assert(p1.Update(Up, 5340, false, true).forwarded == Up);
+    assert(p1.gesture == Gesture::None);
+    assert(p1.Update(Up, 5350, true, true).gesture == Gesture::None);
+    p1.Update(0, 5360, true, true);
+    assert(p1.Update(Up, 5370, true, false).forwarded == Up);
+    assert(!p1.armed && p1.enabled);
+    p2.Update(0, 5400, true, true);
+    p2.Update(Toggle, 5410, true, true);
+    assert(p2.Update(Toggle, 7410, true, true).changed);
+    assert(p1.enabled && p2.enabled);
+    p1.Update(0, 7420, true, true);
+    p1.Update(Toggle, 7430, true, true);
+    assert(p1.Update(Toggle, 9430, true, true).changed);
+    assert(!p1.enabled && p2.enabled);
+    Sample one{}, two{};
+    one.attributes = two.attributes = 1;
+    one.sequence = 99; one.delta = 5000000; one.accel[2] = -1;
+    one.direction[0] = 1;
+    assert(Apply(one, Gesture::Upward, 0));
+    assert(one.accel[1] > 0 && one.accel[2] == -1 && one.sequence == 99 && one.direction[0] == 1);
+    assert(two.accel[1] == 0);
+    assert(Apply(two, Gesture::Downward, 0) && two.accel[1] < 0);
+    assert(!Apply(two, Gesture::Shake, 100));
+    Sample absent{};
+    assert(!Apply(absent, Gesture::Shake, 0));
+    std::puts("Motion Assist policy: PASS");
+}

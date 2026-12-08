@@ -47,6 +47,16 @@ struct MoonLedger {
     }
 };
 
+// Native direct scene-getter adapter: never redirect a different holder,
+// an ambiguous Moon, or a player pair rebuilt during native lookup.
+constexpr bool RouteMoonGetter(PlayerContext owner, unsigned gen, unsigned current,
+                               std::uintptr_t holder, std::uintptr_t eventHolder,
+                               std::uintptr_t native, std::uintptr_t first,
+                               std::uintptr_t second) {
+    return gen == current && owner.Slot(gen) == 1 && holder && holder == eventHolder &&
+           native && native == first && second && second != native;
+}
+
 // Record only flags injected by this mod for the exact active capture.
 // Duplicate starts must not forget an injected bit; capture replacement or
 // a scene rebuild must not clear a flag belonging to another capture.

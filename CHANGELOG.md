@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.0-alpha.17-test.2 — Motion Assist port correction
+
+- Correct the game port 1/2 vs SDK Npad 0/1 mismatch observed in Ryujinx logs. The old gate blocked both enabled players.
+- Add fallback read-only raw pad polling when native callbacks are missing, bounded gate/sensor/gesture/injection diagnostics and port/handle regression tests. Native motion recognition still requires playtesting.
+
+## v0.1.0-alpha.17-test.1 — ownership diagnostic candidate
+
+- Combine scene-local Moon ownership scopes with signature-checked direct native scene getter routing; add tests for stale scenes, mismatched holders and actor identities.
+- Add opt-in marked native nerve tracing for Rocket Flowers and Bowser’s boxing-glove hat; these two gameplay fixes are not implemented yet.
+- Preserve existing transition guards. Native gameplay and graphics-crash diagnosis remain open.
+
 ## v0.1.0-alpha.16
 
 - Add scene-scoped accepted Moon ownership, hardened carry routing, idempotent capture shielding, native-demo recovery deferral, guarded talk ownership and a read-only Interaction Check. Gameplay validation pending.

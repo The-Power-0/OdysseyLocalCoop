@@ -7,6 +7,15 @@ constexpr Bits L3 = 1ull << 4, R3 = 1ull << 5;
 constexpr Bits Left = 1ull << 12, Up = 1ull << 13, Right = 1ull << 14, Down = 1ull << 15;
 constexpr Bits Directions = Left | Up | Right | Down;
 constexpr Bits Toggle = L3 | R3;
+// SEAD port 0 is reserved; native players 1/2 have game ports 1/2,
+// while SDK FullKey Npad ids are 0/1. Do not conflate the two namespaces.
+constexpr bool StandardPorts(int first, int second, bool solo) {
+    return first == 1 && (solo || second == 2);
+}
+constexpr int FullKeySlot(std::uint32_t handle) {
+    const unsigned id = (handle >> 8) & 0xffu;
+    return (handle & 0xffu) == 3 && id < 2 ? static_cast<int>(id) : -1;
+}
 enum class Gesture { None, Shake, Upward, Downward, Spin, Homing };
 struct Input {
     Bits forwarded{};

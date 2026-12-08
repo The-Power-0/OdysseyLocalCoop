@@ -1639,6 +1639,7 @@ static std::atomic<const void*> sWatch[kCount]{};
 static ocoop::wardrobe::TraceBudget<256, 4> sTransitions;
 static std::atomic<unsigned> sMarkerTicks{0};
 static ocoop::wardrobe::TraceBudget<96, 1> sMarkedQueries;
+static ocoop::wardrobe::TraceBudget<128, 1> sPowerupNerves;
 static void ResetWatch() {
     sMarkerTicks.store(0);
     for (auto& ptr : sWatch) ptr.store(nullptr);
@@ -1646,6 +1647,7 @@ static void ResetWatch() {
     // trace producers, once per stage while the player pair is being rebuilt.
     while (sTraceLock.test_and_set(std::memory_order_acquire)) {}
     sMarkedQueries.Reset();
+    sPowerupNerves.Reset();
     sTransitions.Reset();
     sDecides.Reset();
     sSticks.Reset();
@@ -1670,6 +1672,21 @@ static void Transition(const char* event, const void* actor, uintptr_t lr, const
         return;
     }
 }
+// Opt-in, bounded discovery of native state transitions around a manual
+// pickup marker. Record identities and module offsets only, never actor fields.
+static void PowerupProbe(const void* actor, uintptr_t lr, const void* nerve) {
+    if (!sEnabled.load(std::memory_order_relaxed) ||
+        !ocoop::config::Get().storyOwnershipTrace || !sMarkerTicks.load() || !actor) return;
+    const auto caller = Caller(lr);
+    const auto raw = reinterpret_cast<uintptr_t>(nerve);
+    const auto& mod = exl::util::GetMainModuleInfo();
+    if (!caller || !mod.m_Total.InRange(raw)) return;
+    const auto offset = raw - mod.m_Text.m_Start;
+    const unsigned slot = actor == sWatch[0].load() ? 1 : actor == sWatch[1].load() ? 2 : 0;
+    if (Allow(sPowerupNerves, Key("powerup", caller) ^ offset ^ (std::uint64_t(slot) << 56)))
+        Logging.Log("[OCoop] POWERUP-PROBE caller=0x%lx nerve=0x%lx player=%u generation=%u",
+                    (unsigned long)caller, (unsigned long)offset, slot, sGeneration.load());
+}
 static void Marker(void* self, int slot) {
     sWatch[slot].store(self, std::memory_order_relaxed);
     if (slot == 0 && sMarkerTicks.load()) --sMarkerTicks;
@@ -1679,8 +1696,9 @@ static void Marker(void* self, int slot) {
     const float* pos = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans)(self);
     while (sTraceLock.test_and_set(std::memory_order_acquire)) {}
     sMarkedQueries.Reset();
+    sPowerupNerves.Reset();
     sTraceLock.clear(std::memory_order_release);
-    sMarkerTicks.store(120);
+    sMarkerTicks.store(ocoop::config::Get().storyOwnershipTrace ? 300 : 120);
     if (pos) Logging.Log("[OCoop] WARDROBE marker=P%d port=%d generation=%u pos=(%.0f,%.0f,%.0f)",
                          slot+1, port, sGeneration.load(), pos[0], pos[1], pos[2]);
 }
@@ -3443,6 +3461,66 @@ struct MoonState : exl::hook::impl::TrampolineHook<MoonState<Entry>> {
         MoonState::Orig(state);
     }
 };
+struct MoonDemoPlayer {
+    static void* Callback(void* scene) {
+        const unsigned generation = players::sQuery.generation;
+        // Resolve the original slot without inheriting a cinematic query scope.
+        const players::QueryScope raw(players::sQuery, {nullptr, players::kUnknown, true, nullptr});
+        void* native = OcoopFn<void* (*)(void*)>(PatchOffsets::RsGetPlayerActorFromScene)(scene);
+        if (!native || !patch0052::IsTwoPlayer() || !IsPtr8((uintptr_t)scene) ||
+            generation != players::sQuery.generation || !players::sMoonLedger.HasP2(generation)) return native;
+        const void* moon = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
+        if (!IsPtr8((uintptr_t)moon) || generation != players::sQuery.generation) return native;
+        const auto owner = players::sMoonLedger.Find((uintptr_t)moon, generation);
+        if (owner.Slot(generation) != 1) return native;
+        const auto holder = players::HolderFromScene(scene);
+        const auto frame = players::FrameFor(moon, 1);
+        if (!holder || holder != frame.holder || generation != players::sQuery.generation) return native;
+        void* first = players::ActorFromHolder(holder, 0);
+        if (generation != players::sQuery.generation) return native;
+        void* collector = players::ActorFromHolder(holder, 1);
+        if (!ocoop::interaction::RouteMoonGetter(owner, generation, players::sQuery.generation,
+            (uintptr_t)holder, (uintptr_t)frame.holder, (uintptr_t)native,
+            (uintptr_t)first, (uintptr_t)collector)) return native;
+        static unsigned reports = 0;
+        if (reports++ < 32)
+            Logging.Log("[OCoop] MOON-ROUTE direct getter selected=P2 caller=0x%lx generation=%u",
+                        (unsigned long)wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0)), generation);
+        return collector;
+    }
+    static void Install() {
+        // Both state functions must match the known 1.4.1 callsites before
+        // modifying either. Never leave only half a cinematic redirected.
+        constexpr uintptr_t sites[] = {
+            0x488484, 0x4886ac, 0x488750, 0x488764, 0x4887cc, 0x4887dc,
+            0x488b90, 0x488bf0, 0x488bfc, 0x488c08, 0x488d64, 0x488e30,
+            0x488eb4, 0x488ec0, 0x489070, 0x4890c0, 0x489148,
+            0x4897e4, 0x489904, 0x489980, 0x489990, 0x489bf8, 0x489c50,
+            0x489c5c, 0x489c68, 0x489e68, 0x489f84, 0x489f90, 0x48a0a0,
+            0x48a0ac, 0x48a0b8, 0x48a0dc, 0x48a0ec, 0x48a180, 0x48a29c,
+            0x48a2bc, 0x48a398, 0x48a4ac, 0x48a540, 0x48a5a8, 0x48a5b4,
+            0x48a5c0, 0x48a5cc, 0x48a6e4, 0x48a740
+        };
+        const auto base = (uintptr_t)exl::util::modules::GetTargetOffset(0);
+        const intptr_t target = reinterpret_cast<intptr_t>(&Callback);
+        for (const uintptr_t pc : sites) {
+            const auto instruction = *reinterpret_cast<const uint32_t*>(base + pc);
+            const intptr_t delta = target - intptr_t(base + pc);
+            if (!ocoop::wardrobe::IsDirectCall(instruction) ||
+                !ocoop::wardrobe::BranchTargets(instruction, pc, PatchOffsets::RsGetPlayerActorFromScene) ||
+                delta < -(1 << 27) || delta >= (1 << 27) || (delta & 3)) {
+                Logging.Log("[OCoop] Moon celebration signature mismatch; native retained");
+                return;
+            }
+        }
+        for (const uintptr_t pc : sites) {
+            exl::patch::CodePatcher patch(pc);
+            patch.BranchLinkInstRel(target - intptr_t(base + pc));
+        }
+        Logging.Log("[OCoop] MOON-ROUTE exact scene getter callsites installed");
+    }
+};
+
 template<ptrdiff_t... Entries>
 static void InstallMoonStates() {
     (MoonState<Entries>::InstallAtOffset(Entries), ...);
@@ -5650,6 +5728,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0017TryGetPlayerRedirect) {
     static void* Callback(const void* holder, int idx) {
         const int selected = players::Select(players::sQuery, holder, idx);
 #if OCOOP_GAME == 130
+        if (selected != idx && players::sEvent.kind == players::EventKind::Moon) {
+            static unsigned reports = 0;
+            if (reports++ < 32) Logging.Log("[OCoop] MOON-ROUTE holder requested=%d selected=%d generation=%u",
+                                            idx, selected, players::sQuery.generation);
+        }
         if (wardrobe_trace::sMarkerTicks.load(std::memory_order_relaxed)) {
             const auto caller = wardrobe_trace::Caller((uintptr_t)__builtin_return_address(0));
             if (caller && wardrobe_trace::Allow(wardrobe_trace::sMarkedQueries,
@@ -5755,6 +5838,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0053PylonTraceAbyss) {
             nerve == OcoopFn<const void*>(0x12b2f00) && patch0052::IsTwoPlayer() &&
             players::SlotOf(actor, actor) == 0) crazycap::TalkStarted();
         wardrobe_trace::Transition("set-nerve", actor, caller, nerve);
+#if OCOOP_GAME == 130
+        wardrobe_trace::PowerupProbe(actor, caller, nerve);
+#endif
         if (nerve == OcoopFn<const void*>(PatchOffsets::NrvPlayerActorHakoniwaAbyss) &&
             pylon::sAbyssTraceCount < 8 && patch0052::IsTwoPlayer() &&
             patch0009::IsP2(actor)) {
@@ -6496,8 +6582,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         if (selfIdx >= 0 && selfIdx < 2) {
             const auto motionPorts = players::ControllerPorts();
             const bool solo = !patch0052::IsTwoPlayer() && selfIdx == 0;
-            const bool portsOk = motionPorts.first == 0 &&
-                (solo || (motionPorts.second == 1 && motionPorts.Distinct(players::sQuery.generation)));
+            const bool portsOk = ocoop::motion::StandardPorts(motionPorts.first, motionPorts.second, solo) &&
+                (solo || motionPorts.Distinct(players::sQuery.generation));
             const bool active = portsOk && !partywarp::Current() && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
                 crazycap::shopPort.load(std::memory_order_relaxed) < 0 &&
                 !crazycap::p2Closet &&
@@ -6505,7 +6591,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
                 !OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor)(self) &&
                 !isDeadStatus(self) && !isNerve(self, nrvAbyss) &&
                 wardrobe_trace::InputDisabled(self) == 0;
-            motionassist::Tick(selfIdx, active);
+            motionassist::Tick(selfIdx, active, motionPorts.first, motionPorts.second);
         }
 #endif
         if (selfIdx < 0 || selfIdx >= 4 || partnerIdx < 0 || partnerIdx >= 4 ||
@@ -8504,8 +8590,9 @@ extern "C" void exl_main(void* x0, void* x1) {
                 ocoop::config::Get().moonRaceTarget);
 #if PATCH_0020_ENABLED
 #if OCOOP_GAME == 130
+    MoonDemoPlayer::Install();
     InstallMoonStates<0x488430, 0x488bd0, 0x488e10, 0x488f90, 0x489050,
-                      0x4896a0, 0x489ea0, 0x489f20, 0x48a000, 0x48a080,
+                      0x4896a0, PatchOffsets::StageSceneStateGetShineMainExeDemoGetStart, 0x489ea0, 0x489f20, 0x48a000, 0x48a080,
                       0x48a420, 0x48a580, 0x48a6c0>();
 #endif
     Patch0020ShineCollector::InstallAtOffset(PatchOffsets::ShineReceiveMsg);

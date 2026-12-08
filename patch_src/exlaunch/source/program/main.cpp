@@ -6582,8 +6582,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
         if (selfIdx >= 0 && selfIdx < 2) {
             const auto motionPorts = players::ControllerPorts();
             const bool solo = !patch0052::IsTwoPlayer() && selfIdx == 0;
-            const bool portsOk = motionPorts.first == 0 &&
-                (solo || (motionPorts.second == 1 && motionPorts.Distinct(players::sQuery.generation)));
+            const bool portsOk = ocoop::motion::StandardPorts(motionPorts.first, motionPorts.second, solo) &&
+                (solo || motionPorts.Distinct(players::sQuery.generation));
             const bool active = portsOk && !partywarp::Current() && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
                 crazycap::shopPort.load(std::memory_order_relaxed) < 0 &&
                 !crazycap::p2Closet &&
@@ -6591,7 +6591,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
                 !OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor)(self) &&
                 !isDeadStatus(self) && !isNerve(self, nrvAbyss) &&
                 wardrobe_trace::InputDisabled(self) == 0;
-            motionassist::Tick(selfIdx, active);
+            motionassist::Tick(selfIdx, active, motionPorts.first, motionPorts.second);
         }
 #endif
         if (selfIdx < 0 || selfIdx >= 4 || partnerIdx < 0 || partnerIdx >= 4 ||

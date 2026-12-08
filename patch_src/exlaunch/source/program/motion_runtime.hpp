@@ -14,7 +14,9 @@ struct Pad {
 static_assert(sizeof(Pad) == 0x28);
 struct Lane {
     State state{};
-    std::uint64_t lastPlay = 0, lastSensor = 0;
+    std::uint64_t lastPlay = 0, lastSensor = 0, lastNativePad = 0;
+    unsigned padReports = 0, sensorReports = 0, gestureReports = 0, gateReports = 0, injectionReports = 0;
+    bool lastAllowed = false, gateSeen = false;
     bool dirty = false;
 };
 static Lane lanes[2];
@@ -45,20 +47,30 @@ static void Suspend() {
     Guard guard;
     if (!guard.acquired) return;
     for (auto& lane : lanes) {
-        lane.lastPlay = lane.lastSensor = 0;
+        lane.lastPlay = lane.lastSensor = lane.lastNativePad = 0;
         lane.state.Suspend();
     }
 }
 static void Resume() { sceneReady.store(true, std::memory_order_release); }
-static bool Process(Pad* out, int count, std::uint32_t id) {
+static bool Process(Pad* out, int count, std::uint32_t id, bool nativeRead = true) {
     if (!installed || id >= 2 || !out || count <= 0 || count > 16) return false;
     Guard guard;
     if (!guard.acquired) return false;
     auto& lane = lanes[id];
     const auto now = Now();
     const bool active = Allowed(lane, now) && (out[0].attributes & 1u);
+    if (nativeRead) lane.lastNativePad = now;
+    if (lane.padReports < 4 && loaded && (out[0].buttons & (Directions | Toggle))) {
+        ++lane.padReports;
+        Logging.Log("[OCoop] Motion Assist pad P%u source=%s active=%d ready=%d connected=%d buttons=0x%lx",
+                    id+1, nativeRead ? "native" : "poll", int(active),
+                    int(Fresh(now, lane.lastSensor, 250)), int(out[0].attributes & 1u),
+                    (unsigned long)(out[0].buttons & (Directions | Toggle)));
+    }
     const auto result = lane.state.Update(out[0].buttons, now, active,
                                          Fresh(now, lane.lastSensor, 250));
+    if (result.gesture != Gesture::None && lane.gestureReports++ < 12)
+        Logging.Log("[OCoop] Motion Assist gesture P%u kind=%d", id+1, int(result.gesture));
     if (result.changed) {
         lane.dirty = true;
         // Report from the game thread when persisting the setting.
@@ -87,15 +99,20 @@ HOOK_DEFINE_TRAMPOLINE(PadState) {
 HOOK_DEFINE_TRAMPOLINE(SensorStates) {
     static int Callback(Sample* out, int count, const std::uint32_t& handle) {
         const int n = Orig(out, count, handle);
-        const unsigned id = (handle >> 8) & 0xffu;
-        // Pro Controller only. The Switch SDK encodes FullKey style as 3.
-        if (!installed || (handle & 0xffu) != 3 || id >= 2 || !out ||
+        const int id = FullKeySlot(handle);
+        // Pro Controller only. Decode the SDK handle, not SEAD's port.
+        if (!installed || id < 0 || !out ||
             n <= 0 || n > count || n > 16 ||
             !MainCaller((uintptr_t)__builtin_return_address(0))) return n;
         Guard guard;
         if (!guard.acquired) return n;
         auto& lane = lanes[id];
         const auto now = Now();
+        if (loaded && lane.sensorReports < 3) {
+            ++lane.sensorReports;
+            Logging.Log("[OCoop] Motion Assist sensor P%d handle=0x%x count=%d connected=%d",
+                        id+1, handle, n, int(out[0].attributes & 1u));
+        }
         if (!(out[0].attributes & 1u)) {
             lane.lastSensor = 0;
             return n;
@@ -107,6 +124,7 @@ HOOK_DEFINE_TRAMPOLINE(SensorStates) {
         if (elapsed >= 180) return n;
         // Native list is newest-first. Do not inject into samples older than
         // the triggering button, and keep sampling numbers unchanged.
+        unsigned applied = 0;
         for (int i = 0; i < n; ++i) {
             const auto steps = out[0].sequence >= out[i].sequence
                 ? out[0].sequence - out[i].sequence : 0;
@@ -115,7 +133,11 @@ HOOK_DEFINE_TRAMPOLINE(SensorStates) {
             const auto stepMs = delta >= 1000000 && delta <= 20000000
                 ? delta / 1000000 : 5;
             const auto old = steps * stepMs;
-            if (elapsed >= old) Apply(out[i], lane.state.gesture, unsigned(elapsed - old));
+            if (elapsed >= old && Apply(out[i], lane.state.gesture, unsigned(elapsed - old))) ++applied;
+        }
+        if (applied && lane.injectionReports < 12) {
+            ++lane.injectionReports;
+            Logging.Log("[OCoop] Motion Assist inject P%d kind=%d samples=%u", id+1, int(lane.state.gesture), applied);
         }
         return n;
     }
@@ -181,7 +203,7 @@ static bool Write(unsigned id, bool enabled) {
     bool verify = false;
     return !result && Read(id, verify) && verify == enabled;
 }
-static void Tick(int slot, bool allowed) {
+static void Tick(int slot, bool allowed, int firstPort, int secondPort) {
     if (!installed || slot < 0 || slot >= 2) return;
     if (!loaded) {
         // Only the game thread mounts and accesses files, after stage init.
@@ -194,18 +216,41 @@ static void Tick(int slot, bool allowed) {
         loaded = true;
         Logging.Log("[OCoop] Motion Assist P1=%d P2=%d persistence=%d", values[0], values[1], sd);
     }
-    bool dirty = false, enabled = false;
+    bool dirty = false, enabled = false, poll = false;
     {
         Guard guard;
         if (!guard.acquired) return;
         auto& lane = lanes[slot];
+        if ((!lane.gateSeen || lane.lastAllowed != allowed) && lane.gateReports < 12) {
+            ++lane.gateReports;
+            lane.gateSeen = true;
+            lane.lastAllowed = allowed;
+            Logging.Log("[OCoop] Motion Assist gate P%d gamePorts=%d/%d sdkId=%d allowed=%d scene=%d",
+                        slot+1, firstPort, secondPort, slot, int(allowed),
+                        int(sceneReady.load(std::memory_order_acquire)));
+        }
         if (!allowed) {
             lane.state.Suspend();
             lane.lastPlay = 0;
-        } else lane.lastPlay = Now();
+        } else {
+            lane.lastPlay = Now();
+            // Fallback: some game input wrappers bypass the hooked native
+            // FullKey getter. Poll its original read-only API when no fresh
+            // native pad callback was observed. Never feed filtered input
+            // back into the edge detector.
+            poll = Allowed(lane, lane.lastPlay) &&
+                Fresh(lane.lastPlay, lane.lastSensor, 250) &&
+                !Fresh(lane.lastPlay, lane.lastNativePad, 70);
+        }
         dirty = lane.dirty;
         enabled = lane.state.enabled;
         lane.dirty = false;
+    }
+    if (poll) {
+        Pad raw{};
+        const std::uint32_t id = unsigned(slot);
+        if (PadStates::Orig(&raw, 1, id) == 1)
+            Process(&raw, 1, id, false);
     }
     if (dirty) {
         const bool saved = Write(unsigned(slot), enabled);

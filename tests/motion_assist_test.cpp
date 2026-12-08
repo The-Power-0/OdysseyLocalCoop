@@ -3,6 +3,17 @@
 #include <cstdio>
 using namespace ocoop::motion;
 int main() {
+    // Real Ryujinx trace: SEAD ports 1/2, SDK handles 0x20003/0x20103.
+    assert(StandardPorts(1, 2, false));
+    assert(StandardPorts(1, -1, true));
+    assert(!StandardPorts(0, 1, false));
+    assert(!StandardPorts(2, 1, false));
+    assert(!StandardPorts(1, 1, false));
+    assert(!StandardPorts(1, -1, false));
+    assert(FullKeySlot(0x20003) == 0);
+    assert(FullKeySlot(0x20103) == 1);
+    assert(FullKeySlot(0x20203) == -1);
+    assert(FullKeySlot(0x20005) == -1);
     State p1, p2;
     assert(p1.Update(0, 100, true, true).gesture == Gesture::None);
     p2.Update(0, 100, true, true);

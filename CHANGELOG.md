@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.0-alpha.17-test.2 — Motion Assist port correction
+
+- Correct the game port 1/2 vs SDK Npad 0/1 mismatch observed in Ryujinx logs. The old gate blocked both enabled players.
+- Add fallback read-only raw pad polling when native callbacks are missing, bounded gate/sensor/gesture/injection diagnostics and port/handle regression tests. Native motion recognition still requires playtesting.
+
 ## v0.1.0-alpha.17-test.1 — ownership diagnostic candidate
 
 - Combine scene-local Moon ownership scopes with signature-checked direct native scene getter routing; add tests for stale scenes, mismatched holders and actor identities.

@@ -2,6 +2,14 @@
 
 These limitations include historical reports and current open gates for `v0.1.0-alpha.13`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
 
+## Alpha.17 test.1 runtime validation gates
+
+- Alpha.16 playtesting still showed P1 performing P2's Moon celebration; test.1 adds direct scene getter routing in addition to the existing scoped state callbacks.
+- Rocket Flowers must share each accepted native boost with both active players and stack normally, regardless of collector. Native grant/stack entry needs verification before writing gameplay state.
+- Cloud Kingdom boxing-glove hat remains P1-only; acquire and use must work for either player without creating a duplicate boss hat.
+- Latest reported crash ended in Vulkan ErrorDeviceLost after GPU stall and syncpoint timeout; no game CPU exception establishes a mod cause. Test the same sequence with graphics backend/threading changes separately.
+- See [Alpha 17 test protocol](docs/ALPHA17_TEST.md) for the opt-in trace.
+
 ## Alpha.13 runtime validation gates
 
 - Shared oxygen awards, P2 Moon celebration, Moe-Eye sunglasses visibility and carried-item ownership need in-game verification.

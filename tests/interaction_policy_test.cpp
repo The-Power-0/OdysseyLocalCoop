@@ -30,6 +30,15 @@ int main() {
     assert(moons.Remember(6, p2, gen, true, true)); // bounded eviction
     assert(moons.Find(1, gen).Slot(gen) == -1);
     assert(moons.Find(6, gen+1).Slot(gen+1) == -1);
+    const auto owner = moons.Find(6, gen);
+    assert(RouteMoonGetter(owner, gen, gen, 10, 10, 20, 20, 30));
+    assert(!RouteMoonGetter(owner, gen, gen+1, 10, 10, 20, 20, 30));
+    assert(!RouteMoonGetter(owner, gen, gen, 10, 11, 20, 20, 30));
+    assert(!RouteMoonGetter(owner, gen, gen, 10, 10, 20, 21, 30));
+    assert(!RouteMoonGetter(owner, gen, gen, 10, 10, 20, 20, 20));
+    assert(!RouteMoonGetter(owner, gen, gen, 10, 10, 20, 20, 0));
+    assert(!RouteMoonGetter(moons.Find(5, gen), gen, gen, 10, 10, 20, 20, 30));
+    assert(!RouteMoonGetter(moons.Find(1, gen), gen, gen, 10, 10, 20, 20, 30));
     moons.Reset();
     assert(moons.Find(6, gen).Slot(gen) == -1);
     for (int slot = 0; slot < 2; ++slot) {

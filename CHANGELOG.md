@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.0-alpha.17 — Motion Assist & Moon ownership
+
+- Release the two Alpha 17 candidates below together. Native gameplay validation remains pending.
+
 ## v0.1.0-alpha.17-test.2 — Motion Assist port correction
 
 - Correct the game port 1/2 vs SDK Npad 0/1 mismatch observed in Ryujinx logs. The old gate blocked both enabled players.

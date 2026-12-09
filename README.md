@@ -16,6 +16,7 @@ OdysseyTogether is a shared-screen local co-op mod for Super Mario Odyssey. Play
 - Separate player health, damage and recovery systems.
 - Shared underwater oxygen refills: one air bubble replenishes both active players. Shared Life-Up Hearts. (Alpha.12 candidates; gameplay retest pending.)
 - Native pause-menu switching between one and two players.
+- Metro boss victory handoff protection candidate (Alpha 18; [playtest plan](docs/METRO_VICTORY.md)).
 - Motion Assist game-port correction and direct Moon cinematic actor routing (Alpha 17; [test plan](docs/ALPHA17_TEST.md)).
 - Experimental interaction/cinematic ownership and capture protection (Alpha 16; [validation plan](docs/INTERACTION_ENGINE.md)).
 - Experimental independent Motion Assist shortcuts for emulated Pro Controllers (Alpha 14; opt-in).

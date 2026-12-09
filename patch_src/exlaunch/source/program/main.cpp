@@ -10,6 +10,7 @@
 #include "program/player_context.hpp"
 #include "program/warp_window.hpp"
 #include "program/transition_policy.hpp"
+#include "program/metro_victory.hpp"
 #include "program/interaction_policy.hpp"
 #include "program/air_bubble_ownership.hpp"
 #include "program/wardrobe_policy.hpp"
@@ -1015,10 +1016,20 @@ static ocoop::interaction::MoonLedger sMoonLedger{};
 #if OCOOP_GAME == 130
 static void ResetTransition();
 static bool TransitionActive();
+static ocoop::metro::Victory sMetro{};
+static bool MetroActive() { return sMetro.Active(sQuery.generation, patch0052::IsTwoPlayer()); }
+static void MetroObserve(ocoop::metro::Phase phase) {
+    if (sMetro.Observe(sQuery.generation, patch0052::IsTwoPlayer(), phase))
+        Logging.Log("[OCoop] METRO phase=%u gen=%u", static_cast<unsigned>(phase), sQuery.generation);
+}
 #endif
 static void SceneBoundary(const char* reason) {
 #if OCOOP_GAME == 130
     motionassist::Suspend();
+    if (MetroActive())
+        Logging.Log("[OCoop] METRO scene boundary phase=%u gen=%u reason=%s",
+                    static_cast<unsigned>(sMetro.phase), sQuery.generation, reason);
+    sMetro.Reset();
     ResetTransition();
 #endif
     if (ocoop::config::Get().storyOwnershipTrace || ocoop::config::Get().debugMenuEnabled)
@@ -3433,10 +3444,45 @@ HOOK_DEFINE_INLINE(Patch0019ScopedAddCoin) {
 // Each state receives its state object, with the StageScene at +0x18.
 // Keep the holder scoped through nested animation, model, pose and camera
 // helpers. Several helpers discard the incoming actor and request index zero.
+HOOK_DEFINE_TRAMPOLINE(MetroVictoryStart) {
+    static void Callback(void* boss) {
+        if (IsPtr8((uintptr_t)boss) &&
+            players::sMetro.Begin(players::sQuery.generation, patch0052::IsTwoPlayer(), (uintptr_t)boss)) {
+            players::ResetTransition(); // cancel only mod-owned entrance coordination
+            motionassist::Suspend();
+            Logging.Log("[OCoop] METRO victory guard armed gen=%u", players::sQuery.generation);
+        }
+        Orig(boss);
+    }
+};
+HOOK_DEFINE_TRAMPOLINE(MetroCityEnd) {
+    static void Callback(void* state) {
+        if (players::MetroActive()) {
+            players::MetroObserve(ocoop::metro::Phase::CityEnd);
+            const players::QueryScope native(players::sQuery, {nullptr, players::kUnknown, true, nullptr});
+            Orig(state);
+            return;
+        }
+        Orig(state);
+    }
+};
 template<ptrdiff_t Entry>
 struct MoonState : exl::hook::impl::TrampolineHook<MoonState<Entry>> {
     static void Callback(void* state) {
         const auto generation = players::sQuery.generation;
+        if (players::MetroActive()) {
+            // The story's native Main Shine handoff must keep one consistent
+            // scripted actor. Score attribution remains with the actual collector.
+            if constexpr (Entry == PatchOffsets::StageSceneStateGetShineMainExeDemoGetStart)
+                players::MetroObserve(ocoop::metro::Phase::MainMoon);
+            if constexpr (Entry == PatchOffsets::StageSceneStateGetShineMainExeDemoWipeClose)
+                players::MetroObserve(ocoop::metro::Phase::WipeClose);
+            if constexpr (Entry == PatchOffsets::StageSceneStateGetShineMainExeDemoWipeWait)
+                players::MetroObserve(ocoop::metro::Phase::WipeWait);
+            const players::QueryScope native(players::sQuery, {nullptr, players::kUnknown, true, nullptr});
+            MoonState::Orig(state);
+            return;
+        }
         if (patch0052::IsTwoPlayer() && players::sMoonLedger.HasP2(generation) && IsPtr8((uintptr_t)state)) {
             void* scene = *reinterpret_cast<void**>((uintptr_t)state + 0x18);
             if (IsPtr8((uintptr_t)scene)) {
@@ -3467,7 +3513,7 @@ struct MoonDemoPlayer {
         // Resolve the original slot without inheriting a cinematic query scope.
         const players::QueryScope raw(players::sQuery, {nullptr, players::kUnknown, true, nullptr});
         void* native = OcoopFn<void* (*)(void*)>(PatchOffsets::RsGetPlayerActorFromScene)(scene);
-        if (!native || !patch0052::IsTwoPlayer() || !IsPtr8((uintptr_t)scene) ||
+        if (!native || players::MetroActive() || !patch0052::IsTwoPlayer() || !IsPtr8((uintptr_t)scene) ||
             generation != players::sQuery.generation || !players::sMoonLedger.HasP2(generation)) return native;
         const void* moon = OcoopFn<const void* (*)(void*)>(0x479b60)(scene);
         if (!IsPtr8((uintptr_t)moon) || generation != players::sQuery.generation) return native;
@@ -4511,7 +4557,7 @@ static bool Join(void* actor, int slot) {
     return actor == entrance && engine.Join(players::sQuery.generation, slot);
 }
 static void Start(void* actor, int slot, bool pipe) {
-    if (slot < 0 || slot > 1 || Current() || stageRequestSeen || !patch0052::IsTwoPlayer()) return;
+    if (slot < 0 || slot > 1 || Current() || players::MetroActive() || stageRequestSeen || !patch0052::IsTwoPlayer()) return;
     if (pipe) {
         // Preserve independent native 2D valve behavior.
         const auto src = *reinterpret_cast<const uintptr_t*>((uintptr_t)actor + 0x118);
@@ -4578,6 +4624,7 @@ HOOK_DEFINE_TRAMPOLINE(UpdateNerve) {
     }
 };
 static bool Control(int slot, void* self, void* partner) {
+    if (players::MetroActive()) return true;
     if (!Current()) return false;
     if (!patch0052::IsTwoPlayer()) { Reset(Result::Invalid); return false; }
     if (engine.phase == Phase::StageRequested) return true;
@@ -4602,7 +4649,7 @@ static bool Control(int slot, void* self, void* partner) {
 } // namespace partywarp
 namespace players {
 static void ResetTransition() { partywarp::Reset(ocoop::transition::Result::SceneReset); }
-static bool TransitionActive() { return partywarp::Current(); }
+static bool TransitionActive() { return partywarp::Current() || MetroActive(); }
 }
 
 // The native carry controller calls calcPlayerHoldMtx with the sender
@@ -4815,9 +4862,9 @@ struct Anchor {
 };
 static Anchor sAnchors[ocoop::p0lab::kAnchorCount] = {};
 static const char* kNames[ocoop::p0lab::kMenuCount] = {
-    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK", "TRANSITION CHECK", "INTERACTION CHECK"
+    "METRO BOSS", "LAKE PAINT", "P2 LAVA 1HP", "DOUBLE FALL", "PLAYER CONTEXT", "RELOAD CHECK", "TRANSITION CHECK", "INTERACTION CHECK", "METRO CHECK"
 };
-static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0, 0, 0};
+static const int kIssue[ocoop::p0lab::kMenuCount] = {2, 3, 4, 5, 0, 0, 0, 0, 2};
 static const char* sMessage = "UP NEXT, A ARM";
 static char16_t sNameText[48] = {};
 static char16_t sMsgText[48] = {};
@@ -4946,6 +4993,19 @@ static void SetupHealthP2() {
                 kIssue[sMenu.selected], patch0009::sP2MaxHealth);
 }
 static void Execute(void* p1, void* p2) {
+    if (sMenu.selected == ocoop::p0lab::kMetroCheck) {
+        const bool ok = ocoop::metro::CheckPolicy();
+#if OCOOP_GAME == 130
+        const bool active = players::MetroActive();
+        sMessage = active ? "METRO VICTORY ACTIVE" : (ok ? "METRO POLICY PASS" : "METRO POLICY FAIL");
+        Logging.Log("[OCoop] P0-LAB METRO policy=%d active=%d phase=%u ticks=%u gen=%u",
+                    ok, active, static_cast<unsigned>(players::sMetro.phase),
+                    players::sMetro.ticks, players::sQuery.generation);
+#else
+        sMessage = ok ? "POLICY PASS (HOST ONLY)" : "METRO POLICY FAIL";
+#endif
+        return;
+    }
     if (sMenu.selected == ocoop::p0lab::kInteractionCheck) {
         const unsigned generation = players::sQuery.generation;
         const auto demo = OcoopFn<bool (*)(const void*)>(PatchOffsets::RsIsActiveDemoActor);
@@ -4971,7 +5031,7 @@ static void Execute(void* p1, void* p2) {
         return;
     }
 #if OCOOP_GAME == 130
-    if (partywarp::Current()) { sMessage = "TRANSITION ACTIVE"; return; }
+    if (players::TransitionActive()) { sMessage = "TRANSITION ACTIVE"; return; }
 #endif
     if (sMenu.selected == ocoop::p0lab::kReloadCheck) {
         // Read-only preflight. Native same-stage reload remains disabled
@@ -5479,6 +5539,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0003RecoverToPartner) {
     static void Callback(void* self, float height) {
         uintptr_t s = (uintptr_t)self;
         uintptr_t actor = IsPtr8(s) ? *(uintptr_t*)s : 0;
+#if OCOOP_GAME == 130
+        if (players::MetroActive()) { Orig(self, height); return; }
+#endif
         if (IsPtr8(actor)) {
             auto getTrans = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetTrans);
             auto getGravity = OcoopFn<const float* (*)(const void*)>(PatchOffsets::AlGetGravity);
@@ -5523,6 +5586,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0003RecoverToPartner) {
  
 HOOK_DEFINE_TRAMPOLINE(Patch0003ReassertDestination) {
     static void Callback(void* state) {
+#if OCOOP_GAME == 130
+        if (players::MetroActive()) { Orig(state); return; }
+#endif
         uintptr_t st = (uintptr_t)state;
         uintptr_t recovery = 0;
         bool tracking = false;
@@ -5598,6 +5664,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0044HoldBubblePopForSafePartner) {
         const uintptr_t lr = (uintptr_t)__builtin_return_address(0);
         const uintptr_t callerNso = lr >= base ? lr - base : 0;
         const bool stock = Orig(state, step);
+#if OCOOP_GAME == 130
+        if (players::MetroActive()) return stock;
+#endif
         if (!stock || callerNso !=
                           (uintptr_t)PatchOffsets::RecoveryDeadExitStepReturn)
             return stock;
@@ -6483,6 +6552,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0008CoopCameraFinalZoom) {
 #if OCOOP_DEV_DIAGNOSTICS && (DIAG_0044_ENABLED || DIAG_0045_ENABLED)
         const float diagNativeEye[3] = {eye[0], eye[1], eye[2]};
 #endif
+#if OCOOP_GAME == 130
+        if (players::MetroActive()) { patch0008::sViewTicks = 0; return; }
+#endif
         patch0008::ScaleFinalPose(eye, at, self);
         patch0008::CaptureView(eye, at, reinterpret_cast<const float*>(out + 0x50), self);
 #if OCOOP_DEV_DIAGNOSTICS
@@ -6584,7 +6656,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0006OutOfViewBubble) {
             const bool solo = !patch0052::IsTwoPlayer() && selfIdx == 0;
             const bool portsOk = ocoop::motion::StandardPorts(motionPorts.first, motionPorts.second, solo) &&
                 (solo || motionPorts.Distinct(players::sQuery.generation));
-            const bool active = portsOk && !partywarp::Current() && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
+            const bool active = portsOk && !players::TransitionActive() && (!ocoop::config::Get().debugMenuEnabled || !p0debug::sMenu.visible) &&
                 crazycap::shopPort.load(std::memory_order_relaxed) < 0 &&
                 !crazycap::p2Closet &&
                 players::ActorStatus(self, selfIdx) == players::Availability::Active &&
@@ -7292,7 +7364,7 @@ HOOK_DEFINE_TRAMPOLINE(Patch0009MoonHealSystemMax) {
 HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
     static unsigned long Callback(void* holder, void* scene) {
 #if OCOOP_GAME == 130
-        if (pylon::sPendingExit.gameData == holder && pylon::sPendingExit.rider) {
+        if (!players::MetroActive() && pylon::sPendingExit.gameData == holder && pylon::sPendingExit.rider) {
             const auto pending = pylon::sPendingExit;
             pylon::sPendingExit = {};
             if (pending.context.Slot(players::sQuery.generation) == 1 &&
@@ -7318,6 +7390,8 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
 #if OCOOP_GAME == 130
         partywarp::ObserveStage(*(char*)(h + 0x49) != 0);
         partywarp::Watchdog();
+        if (players::MetroActive() && *(char*)(h + 0x49) != 0)
+            players::MetroObserve(ocoop::metro::Phase::StageRequested);
 #endif
         if (*(char*)(h + 0x49) != 0) { /* change already requested this frame */
             // P0 #2/#3: differentiate a native stage-change request from
@@ -7334,6 +7408,9 @@ HOOK_DEFINE_TRAMPOLINE(Patch0011P2AreaChangeStage) {
             }
             return ret;
         }
+#if OCOOP_GAME == 130
+        if (players::MetroActive()) return ret; // native stage request already ran
+#endif
         auto isInChangeStageArea = OcoopFn<bool (*)(const void*, const void*)>(PatchOffsets::RsIsInChangeStageArea);
         auto isDeadStatus = OcoopFn<bool (*)(const void*)>(PatchOffsets::PlayerFunctionIsPlayerDeadStatus);
         auto accessorCtor = OcoopFn<void (*)(void*, const void*)>(PatchOffsets::GameDataHolderAccessorCtor);
@@ -8153,6 +8230,11 @@ HOOK_DEFINE_TRAMPOLINE(Patch0052RequestModeAndRestart) {
 
 HOOK_DEFINE_TRAMPOLINE(Patch0052SequenceKillSceneForRestart) {
     static void Callback(void* sequence) {
+#if OCOOP_GAME == 130
+        if (players::sMetro.Tick(players::sQuery.generation, patch0052::IsTwoPlayer()))
+            Logging.Log("[OCoop] METRO stalled phase=%u ticks=%u gen=%u (native progression untouched)",
+                        static_cast<unsigned>(players::sMetro.phase), players::sMetro.ticks, players::sQuery.generation);
+#endif
         if (!patch0052::sKillPending) {
             Orig(sequence);
             return;
@@ -8590,6 +8672,9 @@ extern "C" void exl_main(void* x0, void* x1) {
                 ocoop::config::Get().moonRaceTarget);
 #if PATCH_0020_ENABLED
 #if OCOOP_GAME == 130
+    MetroVictoryStart::InstallAtOffset(PatchOffsets::MofumofuExeDemoBattleEndBefore);
+    MetroCityEnd::InstallAtOffset(PatchOffsets::StageSceneStateGetShineMainExeDemoEndCity);
+    Logging.Log("[OCoop] METRO native victory guard installed (1.4.1 mapped entries)");
     MoonDemoPlayer::Install();
     InstallMoonStates<0x488430, 0x488bd0, 0x488e10, 0x488f90, 0x489050,
                       0x4896a0, PatchOffsets::StageSceneStateGetShineMainExeDemoGetStart, 0x489ea0, 0x489f20, 0x48a000, 0x48a080,

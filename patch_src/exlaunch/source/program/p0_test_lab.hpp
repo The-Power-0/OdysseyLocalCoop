@@ -9,7 +9,8 @@ constexpr unsigned kContextCheck = kAnchorCount;
 constexpr unsigned kReloadCheck = kContextCheck + 1;
 constexpr unsigned kTransitionCheck = kReloadCheck + 1;
 constexpr unsigned kInteractionCheck = kTransitionCheck + 1;
-constexpr unsigned kMenuCount = kInteractionCheck + 1;
+constexpr unsigned kMetroCheck = kInteractionCheck + 1;
+constexpr unsigned kMenuCount = kMetroCheck + 1;
 constexpr bool UsesAnchor(unsigned index) { return index < kAnchorCount; }
 
 constexpr bool ReloadReady(unsigned entered, unsigned current, bool coop,

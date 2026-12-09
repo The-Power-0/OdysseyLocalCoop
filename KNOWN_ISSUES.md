@@ -1,6 +1,6 @@
 # Known issues
 
-These limitations include historical reports and current open gates for `v0.1.0-alpha.17`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
+These limitations include historical reports and current open gates for `v0.1.0-alpha.18`. Older reports need retesting; they do not imply a regression in previously validated fixes. They summarize currently observed behavior without exposing private investigation records.
 
 ## Alpha 17 runtime validation gates
 
@@ -21,7 +21,7 @@ These limitations include historical reports and current open gates for `v0.1.0-
 
 ## Critical progression issues
 
-- **Defeating the Metro Kingdom boss can enter an endless white loading screen.** The transition never completes, and restarting may not save the boss victory, leaving progression blocked. This has been observed on physical Switch and is awaiting a diagnostic Ryujinx trace. Until fixed, keep a backup of the save before the boss.
+- **Defeating the Metro Kingdom boss can enter an endless white loading screen.** The transition never completes, and restarting may not save the boss victory, leaving progression blocked. This has been observed on physical Switch. Alpha 18 includes a scene-scoped victory handoff protection candidate and native phase trace; this is not a confirmed fix. See [Metro playtest plan](docs/METRO_VICTORY.md). Until fixed, keep a backup of the save before the boss.
 - **The Lake Kingdom painting can enter an infinite loading loop.** A candidate transition-owner fix exists but still needs verification on the affected save.
 
 ## Platform and setup

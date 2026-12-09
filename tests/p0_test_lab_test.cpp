@@ -32,6 +32,11 @@ int main() {
     assert(!Apply(m, Command::Confirm).execute);
     assert(Apply(m, Command::Confirm).execute);
     Apply(m, Command::Next);
+    assert(m.selected == ocoop::p0lab::kMetroCheck);
+    assert(!ocoop::p0lab::UsesAnchor(m.selected));
+    assert(!Apply(m, Command::Confirm).execute);
+    assert(Apply(m, Command::Confirm).execute);
+    Apply(m, Command::Next);
     assert(m.selected == 0); // wrap
     using ocoop::p0lab::ReloadReady;
     assert(ReloadReady(1, 1, true, true, true, false));

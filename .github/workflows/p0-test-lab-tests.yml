@@ -29,3 +29,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/interaction_policy_test.cpp -o /tmp/ocoop-interaction-test
           /tmp/ocoop-interaction-test
+      - name: Compile and test Metro victory lifecycle
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -pedantic -I patch_src/exlaunch/source tests/metro_victory_test.cpp -o /tmp/ocoop-metro-test
+          /tmp/ocoop-metro-test

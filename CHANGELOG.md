@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.0-alpha.18 — Metro victory handoff candidate
+
+- Arm a generation-scoped guard at the native Metro boss victory entry. Keep scripted Main Moon/City lookups native and defer competing co-op recovery, traversal, motion and camera mutations until scene rebuild.
+- Observe wipe, City end and stage request phases; report bounded stalls from native PlayStage without forcing progression or save state.
+- Add METRO CHECK in Development Lab and host regressions. Issue #2 remains open pending in-game confirmation.
+
 ## v0.1.0-alpha.17 — Motion Assist & Moon ownership
 
 - Release the two Alpha 17 candidates below together. Native gameplay validation remains pending.
